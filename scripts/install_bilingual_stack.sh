@@ -146,4 +146,4 @@ chown -R claude:claude /opt/claude-cage
 echo ""
 echo "[OK] 双语与伴读组件部署完毕！请自行将以下离线推理文件放入 /opt/claude-cage/："
 echo "  1. llama.cpp Linux 预编译包 -> /opt/claude-cage/llama/llama-server"
-echo "  2. 翻译模型 Hy-MT3-1.8B-Q4_K_M.gguf -> /opt/claude-cage/models/"
+echo "  2. 翻译模型 Hy-MT3-1.8B-Q8_0.gguf（推荐近无损 8-bit，自动兼容 Q4_K_M）-> /opt/claude-cage/models/"

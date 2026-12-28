@@ -213,10 +213,16 @@ def sync_all(keep_state: bool = True) -> None:
 
     cmds = [
         "set -euo pipefail",
-        "rm -rf /tmp/build_cageencommit && mkdir -p /tmp/build_cageencommit /etc/systemd/user/default.target.wants",
+        "rm -rf /tmp/build_cageencommit && mkdir -p /tmp/build_cageencommit /etc/systemd/user/default.target.wants /home/claude/.config/claude-cage",
         # 清理已退役的 WSLg 旧伴读窗残留
         "rm -f /etc/systemd/user/claude-cage-reader.service /etc/systemd/user/default.target.wants/claude-cage-reader.service /usr/local/bin/claude-reader-panel",
     ]
+    glossary_src = SCRIPTS_DIR.parent / "config" / "glossary.json"
+    if glossary_src.exists():
+        cmds.append(
+            f"printf '%s' '{_b64(glossary_src.read_text('utf-8-sig'))}' | base64 -d > /home/claude/.config/claude-cage/glossary.json && "
+            "chown claude:claude /home/claude/.config/claude-cage/glossary.json && chmod 644 /home/claude/.config/claude-cage/glossary.json"
+        )
     for dest, content, mode in files_to_push:
         cmds.append(f"printf '%s' '{_b64(content)}' | base64 -d > '{dest}' && chmod {mode} '{dest}'")
 

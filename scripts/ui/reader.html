@@ -1017,6 +1017,11 @@ function connectSSE() {
     const d = JSON.parse(e.data);
     if ("snapped" in d) btnSnap.classList.toggle("hidden", Boolean(d.snapped));
   });
+  es.addEventListener("clip_image_ready", () => {
+    if (toastKind !== "undo" && toastKind !== "upload" && toastKind !== "output") {
+      showToast("clip", "已同步剪贴板截图 · 在 Claude 直接 Ctrl+V 粘贴", [], 2400);
+    }
+  });
   es.addEventListener("workspace_output", (e) => {
     const d = JSON.parse(e.data);
     if (!d.rel_path) return;

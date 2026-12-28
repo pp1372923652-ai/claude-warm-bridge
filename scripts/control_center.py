@@ -30,6 +30,7 @@ BASE_DIR = SCRIPTS_DIR.parent
 UI_HTML = SCRIPTS_DIR / "ui" / "index.html"
 NODE_FILE = BASE_DIR / "config" / "node.json"
 PREFS_FILE = BASE_DIR / "config" / "ime_prefs.json"
+GLOSSARY_FILE = BASE_DIR / "config" / "glossary.json"
 WORKSPACE_DIR = BASE_DIR / "workspace"
 RENDER_PY = SCRIPTS_DIR / "render_singbox.py"
 SETUP_IME_PY = SCRIPTS_DIR / "setup_claude_ime.py"
@@ -166,9 +167,14 @@ def sync_all_prefs_to_wsl(ime: dict, tr: dict) -> bool:
         "DarkTheme=claude-dark\nUseDarkTheme=False\nPerScreenDPI=True\n"
     )
     ui_b64 = base64.b64encode(ui_conf.encode("utf-8")).decode("ascii")
+    extra_glos = ""
+    if GLOSSARY_FILE.exists():
+        gl_b64 = base64.b64encode(GLOSSARY_FILE.read_text("utf-8-sig").encode("utf-8")).decode("ascii")
+        extra_glos = f"printf '%s' '{gl_b64}' | base64 -d > /home/claude/.config/claude-cage/glossary.json && "
     sh = (
         "mkdir -p /home/claude/.config/claude-cage /home/claude/.config/fcitx5/conf && "
         f"printf '%s' '{tr_b64}' | base64 -d > /home/claude/.config/claude-cage/translate_prefs.json && "
+        f"{extra_glos}"
         f"printf '%s' '{ui_b64}' | base64 -d > /home/claude/.config/fcitx5/conf/classicui.conf && "
         "chown -R claude:claude /home/claude/.config/claude-cage /home/claude/.config/fcitx5/conf"
     )

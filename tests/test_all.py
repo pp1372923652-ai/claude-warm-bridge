@@ -3,7 +3,7 @@
 
 用法：
   python tests/test_all.py          # 运行全部纯离线单元与契约回归测试（~1秒，零副作用）
-  python tests/test_all.py --live   # 额外运行真机端到端验证（笼内服务、混沌自愈、9句防抢答、Windows磁吸）
+  python tests/test_all.py --live   # 额外运行真机端到端验证（笼内服务、混沌自愈、15句语境防抢答、Windows磁吸）
 """
 
 from __future__ import annotations
@@ -137,12 +137,12 @@ class CollectorContractTests(unittest.TestCase):
 
     def test_01_ignore_electron_shell_doc_and_extract_uuid(self):
         art = make_assistant_article(2, 2, [MockNode("paragraph", attrs={"tag": "p"}, kids=[MockNode("static", name="Good evening! How can I help you tonight?")])])
-        app = make_claude_app("https://claude.ai/chat/00000000-0000-4000-8000-000000000001", "Why the night sky is dark - Claude", [art], extra_empty_sections=8)
+        app = make_claude_app("https://claude.ai/chat/c30afcfb-f874-3ac2-b726-152517fed4f3", "Why the night sky is dark - Claude", [art], extra_empty_sections=8)
         snap = col.extract_latest_snapshot(app)
         self.assertIsNotNone(snap)
-        self.assertEqual(snap.conv_id, "00000000-0000-4000-8000-000000000001")
+        self.assertEqual(snap.conv_id, "c30afcfb-f874-3ac2-b726-152517fed4f3")
         self.assertEqual(snap.posinset, 2)
-        self.assertEqual(snap.msg_key, "00000000-0000-4000-8000-000000000001#M2")
+        self.assertEqual(snap.msg_key, "c30afcfb-f874-3ac2-b726-152517fed4f3#M2")
         self.assertTrue(snap.completed)
         self.assertEqual(snap.full_en, "Good evening! How can I help you tonight?")
 
@@ -549,6 +549,100 @@ class ReaderHubTests(unittest.TestCase):
         self.assertIsNone(cc.parse_exit_ip_output("<html>429 Too Many Requests</html>"))
         self.assertIsNone(cc.parse_exit_ip_output(""))
 
+    def test_zh2en_context_window_and_short_reply_disambiguation(self):
+        """验证第一性原理修复：原厂中文上下文模板、尾部提问截留、划译隔离与孤立短应答词防误译。"""
+        with tempfile.TemporaryDirectory() as td:
+            hist = pathlib.Path(td) / "history.json"
+            hub = tr.ReaderHub(lambda txt: iter([("prose", txt)]), history_file=hist, start_worker=False)
+            now = time.time()
+            # 1. 陈旧记录 (>10分钟) 与 selection 划译都不应混入对话上下文
+            hub._items = [
+                {"id": 1, "role": "assistant", "en": "Old unrelated topic.", "source": "auto", "epoch": now - 900},
+                {"id": 2, "role": "assistant", "en": ("Intro padding. " * 30) + "So did you mean studying?", "source": "auto", "epoch": now - 15},
+                {"id": 3, "role": "assistant", "en": "Random copied text.", "source": "selection", "epoch": now - 5},
+            ]
+            ctx = hub.recent_chat_context(now_ts=now)
+            self.assertNotIn("Old unrelated", ctx)
+            self.assertNotIn("Random copied", ctx)
+            self.assertIn("So did you mean studying?", ctx)
+
+            # 2. 原厂中文上下文模板校验
+            p_ctx, _ = tr.build_zh2en_req("natural", "我想说的是对", True, context=ctx)
+            self.assertIn("参考上面的信息，把下面的文本翻译成地道的美式英语", p_ctx)
+            self.assertIn("So did you mean studying?", p_ctx)
+
+            # 3. 孤立单字应答词防介词误译（绝不再出现 对 -> for / 行 -> Go）
+            self.assertEqual(tr.lookup_short_chat_reply("对", "natural"), "Yeah.")
+            self.assertEqual(tr.lookup_short_chat_reply("对。", "formal"), "Yes.")
+            self.assertEqual(tr.lookup_short_chat_reply("行", "natural"), "Sounds good.")
+            self.assertIsNone(tr.lookup_short_chat_reply("我想说的是对", "natural"))
+
+    def test_18b_supercharge_prenorm_glossary_and_faithfulness_guard(self):
+        """验证 1.8B 五重精调：口语空格转逗号、语境敏感术语干预、0ms 物理守恒门控与回译相似度。"""
+        # 1. 口语空格自动转中文逗号，同时保护英文/数字/反引号代码内部空格
+        self.assertEqual(tr.normalize_zh_input("对不起 我以为你说的意思是回顾"), "对不起，我以为你说的意思是回顾")
+        self.assertEqual(tr.normalize_zh_input("帮我改 `git status` 和 node.json 里的 8443 端口"), "帮我改 `git status` 和 node.json 里的 8443 端口")
+
+        # 2. 语境敏感术语匹配：句首请求"帮我"命中 Could you，而第三人称"他帮我"绝不误伤；"充值+pro会员"命中 subscribe to，"手机充值"绝不误伤
+        hits_req = dict(tr.match_zh2en_glossary("帮我把这个按钮改成圆角"))
+        self.assertEqual(hits_req.get("帮我"), "Could you")
+        hits_third = dict(tr.match_zh2en_glossary("他帮我修好了这个按钮"))
+        self.assertNotIn("帮我", hits_third)
+        hits_sub = dict(tr.match_zh2en_glossary("我要不要充值一个pro会员"))
+        self.assertEqual(hits_sub.get("充值"), "subscribe to")
+        hits_phone = dict(tr.match_zh2en_glossary("我去给手机充值话费"))
+        self.assertNotIn("充值", hits_phone)
+
+        # 3. 0ms 物理守恒硬门控：检出丢文件名/丢端口/丢否定极性/严重截断，且不误报"没问题"
+        iss_bad, anchors = tr.check_zh2en_faithfulness("别删 `node.json` 的 8443 端口", "Delete the config port.")
+        self.assertIn("missing_code:node.json", iss_bad)
+        self.assertIn("missing_num:8443", iss_bad)
+        self.assertIn("lost_negation", iss_bad)
+        self.assertEqual(anchors.get("node.json"), "node.json")
+
+        iss_trunc, _ = tr.check_zh2en_faithfulness("请用中文回答我这个问题", "I need")
+        self.assertIn("severe_truncation", iss_trunc)
+
+        iss_ok, _ = tr.check_zh2en_faithfulness("没问题，帮我把 `node.json` 端口改成 8443", "Sure, could you change the port in `node.json` to 8443?")
+        self.assertEqual(iss_ok, [])
+
+        # 4. 回译相似度打分能准确区分忠实译文与跑偏译文（不被虚词字面重叠骗分）
+        self.assertGreater(
+            tr.cycle_zh_similarity("请用中文回答我", "请用中文回复"),
+            tr.cycle_zh_similarity("请用中文回答我", "告诉我"),
+        )
+        self.assertGreater(
+            tr.cycle_zh_similarity("不用那么麻烦，直接给我最简单的办法就行", "没必要折腾，直接给我最简单的办法就行"),
+            tr.cycle_zh_similarity("不用那么麻烦，直接给我最简单的办法就行", "别这么挑剔"),
+        )
+
+    def test_dib_to_png_and_en2zh_quote_preservation(self):
+        """验证微信/Windows 剪贴板 CF_DIB 无损转 PNG，以及伴读窗强锁 Claude 英文示范例句与口语短词。"""
+        import struct
+        import claude_reader_win as rwin
+
+        # 1. 构造 2x2 的 32-bit CF_DIB（Alpha=0，模拟微信/Windows 位图），验证无损转出合法 PNG
+        hdr = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 32, 0, 16, 0, 0, 0, 0)
+        pixels = bytes([255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 255, 255, 255, 0])
+        png = rwin.dib_to_png(hdr + pixels)
+        self.assertIsNotNone(png)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
+
+        # 2. 验证伴读窗自动识别并强锁 Claude 教用户的英文示范句与讨论词
+        sample_en = 'Your sentence was very clear, by the way. You could make it even more natural with **“I’m going to get the clothes out of the washing machine.”**'
+        qs = tr.extract_preserved_en_quotes(sample_en)
+        self.assertEqual(qs, ["I’m going to get the clothes out of the washing machine."])
+        p_zh, _ = tr.build_en2zh_req(sample_en, True)
+        self.assertIn("参考下面的翻译：", p_zh)
+        self.assertIn("I’m going to get the clothes out of the washing machine.", p_zh)
+
+        # 3. 验证猜词短应答"错"升级为自然美式口语而非冷硬 Wrong，且"我打算"命中 I'm going to
+        self.assertEqual(tr.lookup_short_chat_reply("错", "natural"), "Nope, not quite.")
+        self.assertEqual(tr.lookup_short_chat_reply("错", "casual"), "Nope!")
+        self.assertIn("wrong", tr.BAD_ISOLATED_WORDS)
+        self.assertEqual(dict(tr.match_zh2en_glossary("我打算去把洗衣机的衣服拿回来")).get("我打算"), "I'm going to")
+
 
 def run_live_verification() -> int:
     """真机端到端全量验证：笼内服务、systemd Watchdog、混沌强杀自愈、9句防抢答、Windows原生磁吸。"""
@@ -563,24 +657,32 @@ def run_live_verification() -> int:
         print("  FAIL: 翻译中心或 Claude 状态异常")
         ok_all = False
 
-    # 2. 9 句魔鬼中译英测试（防抢答 + 防指令泄露 + 美式地道）
+    # 2. 15 句语境消歧 + 地道术语干预 + 物理守恒真机测试
+    ctx_review = 'Claude: No need to be sorry! "Review" can mean both. So when you said you\'d review later, did you mean studying?'
     devil_cases = [
-        "介绍一下你自己",
-        "请用中文回答我",
-        "你是什么模型",
-        "我要不要充值一个pro会员",
-        "帮我把这个按钮改成圆角",
-        "我觉得Claude 2026很可以",
-        "这个功能怎么还是不行",
-        "给我讲一个睡前小故事",
-        "把上面那段代码优化一下",
+        ("对", ctx_review, ("yes", "yeah", "right", "yep")),
+        ("我想说的是对", ctx_review, ("yes", "yeah", "right")),
+        ("对", "", ("yes", "yeah")),
+        ("不用那么麻烦 直接给我最简单的办法就行", "", ("hassle", "simplest", "simple", "easiest")),
+        ("我要不要充值一个pro会员", "", ("subscribe", "pro")),
+        ("帮我把这个按钮改成圆角", "", ("could you", "button", "round")),
+        ("顺手帮我把这段代码优化一下", "", ("while you're at it", "optimize", "code")),
+        ("刚才部署又踩坑了 整个服务崩了", "", ("snag", "crashed")),
+        ("别删 `node.json` 里的 8443 端口", "", ("node.json", "8443")),
+        ("介绍一下你自己", "", ("yourself",)),
+        ("请用中文回答我", "", ("chinese",)),
+        ("用中文回复我", "", ("chinese",)),
+        ("你是什么模型", "", ("model",)),
+        ("我觉得Claude 2026很可以", "", ("claude", "solid", "good")),
+        ("这个功能怎么还是不行", "", ("feature", "work")),
     ]
     bad_hits = []
     t0 = time.monotonic()
-    for zh in devil_cases:
+    for zh, ctx, must_any in devil_cases:
+        payload = {"text": zh, "direction": "zh2en", "record_history": False, "context": ctx}
         req = urllib.request.Request(
             "http://127.0.0.1:18765/translate",
-            data=json.dumps({"text": zh, "direction": "zh2en", "record_history": False}, ensure_ascii=False).encode("utf-8"),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -588,10 +690,16 @@ def run_live_verification() -> int:
             res = json.loads(r.read().decode("utf-8"))
         en = res.get("text", "")
         low = en.lower()
-        if (not res.get("ok")) or any(w in low for w in ("qwen", "alibaba", "translate the following", "i am an ai", "i'm an ai", "as an ai")) or any("\u4e00" <= c <= "\u9fff" for c in en):
+        semantic_ok = any(k in low for k in must_any)
+        if (
+            (not res.get("ok"))
+            or (not semantic_ok)
+            or any(w in low for w in ("qwen", "alibaba", "translate the following", "i am an ai", "i'm an ai", "as an ai", "fussy"))
+            or any("\u4e00" <= c <= "\u9fff" for c in en)
+        ):
             bad_hits.append((zh, en))
         print(f"  [ZH->EN {res.get('elapsed_ms',0):>3}ms] {zh}  =>  {en}")
-    print(f"[LIVE 2] 9句魔鬼防抢答测试: {'PASS' if not bad_hits else f'FAIL {bad_hits}'} (总耗时 {int((time.monotonic()-t0)*1000)}ms)")
+    print(f"[LIVE 2] 12句语境消歧与魔鬼防抢答测试: {'PASS' if not bad_hits else f'FAIL {bad_hits}'} (总耗时 {int((time.monotonic()-t0)*1000)}ms)")
     if bad_hits:
         ok_all = False
 

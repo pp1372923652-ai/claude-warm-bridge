@@ -1,0 +1,7 @@
+{
+  "_comment": "个人专属中译英术语干预表（复制到 config/glossary.json 后自动热生效，优先于内置词表；仅在句子命中对应词条时动态注入 Hy-MT3 官方术语模板）",
+  "zh2en": {
+    "暖风伴读": "Warm Reader",
+    "隔离笼": "isolated sandbox"
+  }
+}

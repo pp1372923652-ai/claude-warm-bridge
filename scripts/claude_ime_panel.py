@@ -192,7 +192,7 @@ class CandidateRenderer:
             d_row_w = (badge[1] + 12) + 8 + draft[1] + 6
             d_row_h = max(badge[2] + 4, draft[2])
             if mode == "draft" and not has_pre and not has_cands:
-                hint = self._layout(cr, "Enter 译美式 · Shift+Enter 发中文 · Esc 清空", max(7.6, round(fs * 0.73, 1)))
+                hint = self._layout(cr, "Enter 译美式 · Tab 预览 · Shift+Enter 发中文 · Esc 清空", max(7.6, round(fs * 0.73, 1)))
                 h_w = hint[1]
             elif mode == "wait":
                 hint = self._layout(cr, "正在本地生成地道美式英语（Esc 取消）", max(7.6, round(fs * 0.73, 1)))

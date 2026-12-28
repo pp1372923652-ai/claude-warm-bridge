@@ -1,6 +1,7 @@
 # Private node credentials & user preferences (NEVER commit!)
 config/node.json
 config/ime_prefs.json
+config/glossary.json
 
 # WSL distro image, workspace & runtime caches
 distro/

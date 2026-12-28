@@ -188,6 +188,7 @@ bool extractJsonText(const std::string &json, std::string &out) {
 
 struct DraftState : public InputContextProperty {
     std::string draft;
+    std::string previewOriginZh; // Tab 预览时记住原中文，最终 Enter 上屏时完整同步进伴读窗历史
     size_t cursor = 0;
     bool englishWordMode = false; // 手敲大写字母开启；选词/空格/移光标/标点自动退出
     bool codeSpanMode = false;    // 敲反引号 ` 开启代码词直输，再敲 ` 闭合恢复中文
@@ -246,7 +247,7 @@ public:
             refreshPanel(ic, st);
         });
 
-        // 2. PreInputMethod：空草稿数字/大写/反引号起手 + 编辑导航 + 混输 + Enter 译美式(纯ASCII原样直出) / Shift+Enter 发中文
+        // 2. PreInputMethod：空草稿数字/大写起手 + 编辑导航 + 混输 + Enter 译美式(纯ASCII原样直出) / Shift+Enter 发中文
         handlers_.emplace_back(instance_->watchEvent(
             EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod, [this](Event &ev) {
                 auto &ke = static_cast<KeyEvent &>(ev);
@@ -333,14 +334,25 @@ public:
                     if (st->draft.empty()) st->codeSpanMode = false;
                     return refreshPanel(ic, st);
                 }
+                if (sym == FcitxKey_Tab && !shift) {
+                    ke.filterAndAccept();
+                    if (hasCjk(st->draft)) {
+                        triggerTranslate(ic, st, false);
+                    }
+                    return;
+                }
                 if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) {
                     ke.filterAndAccept();
                     if (shift || !hasCjk(st->draft)) {
                         std::string raw = st->draft;
+                        std::string originZh = st->previewOriginZh;
                         clearDraft(ic, st);
                         commitBypass(ic, raw);
+                        if (!shift && !originZh.empty() && !raw.empty()) {
+                            recordPreviewHistoryAsync(originZh, raw);
+                        }
                     } else {
-                        triggerTranslate(ic, st);
+                        triggerTranslate(ic, st, true);
                     }
                     return;
                 }
@@ -416,7 +428,7 @@ public:
                 if (auto *st = ic->propertyFor(&factory_); st && (!st->draft.empty() || st->translating)) clearDraft(ic, st);
             }));
 
-        FCITX_INFO() << "Claude Cage EN Commit addon v5 loaded (buffer+codespan). enabled=" << enabled_;
+        FCITX_INFO() << "Claude Cage EN Commit addon v4 loaded (warmup+clean). enabled=" << enabled_;
     }
 
     ~CageEnCommitModule() override { dispatcher_.detach(); }
@@ -462,6 +474,7 @@ private:
 
     void clearDraft(InputContext *ic, DraftState *st) {
         st->draft.clear();
+        st->previewOriginZh.clear();
         st->cursor = 0;
         st->englishWordMode = false;
         st->codeSpanMode = false;
@@ -478,7 +491,16 @@ private:
         bypassCommit_ = false;
     }
 
-    void triggerTranslate(InputContext *ic, DraftState *st) {
+    void recordPreviewHistoryAsync(const std::string &zh, const std::string &en) {
+        std::thread([zh, en]() {
+            std::string dummy;
+            const std::string body = "{\"role\":\"user\",\"zh\":\"" + jsonEscape(zh) +
+                                     "\",\"en\":\"" + jsonEscape(en) + "\",\"source\":\"ime\"}";
+            localHttpPost("/history/append", body, 3, dummy);
+        }).detach();
+    }
+
+    void triggerTranslate(InputContext *ic, DraftState *st, bool commitDirectly = true) {
         st->translating = true;
         st->pendingKeys.clear();
         const uint64_t gen = ++st->gen;
@@ -486,21 +508,33 @@ private:
         refreshPanel(ic, st);
 
         auto icRef = ic->watch();
-        std::thread([this, icRef, gen, src]() {
+        std::thread([this, icRef, gen, src, commitDirectly]() {
             std::string resp, translated;
-            const std::string body = "{\"text\":\"" + jsonEscape(src) + "\",\"direction\":\"zh2en\",\"stream\":false}";
+            const std::string body = std::string("{\"text\":\"") + jsonEscape(src) +
+                                     "\",\"direction\":\"zh2en\",\"stream\":false,\"record_history\":" +
+                                     (commitDirectly ? "true" : "false") + "}";
             const bool ok = localHttpPost("/translate", body, 25, resp) && extractJsonText(resp, translated);
             const std::string out = ok ? translated : src;
-            dispatcher_.schedule([this, icRef, gen, out]() {
+            dispatcher_.schedule([this, icRef, gen, src, out, commitDirectly]() {
                 auto *target = icRef.get();
                 auto *cur = target ? target->propertyFor(&factory_) : nullptr;
                 if (!cur || cur->gen != gen || !cur->translating) return;
                 std::vector<Key> replay = std::move(cur->pendingKeys);
-                clearDraft(target, cur);
-                commitBypass(target, out);
-                for (const auto &k : replay) {
-                    KeyEvent rev(target, k, false);
-                    target->keyEvent(rev);
+                if (commitDirectly) {
+                    clearDraft(target, cur);
+                    commitBypass(target, out);
+                    for (const auto &k : replay) {
+                        KeyEvent rev(target, k, false);
+                        target->keyEvent(rev);
+                    }
+                } else {
+                    cur->translating = false;
+                    cur->draft = out;
+                    cur->previewOriginZh = src;
+                    cur->cursor = cur->draft.size();
+                    cur->englishWordMode = true;
+                    cur->codeSpanMode = false;
+                    refreshPanel(target, cur);
                 }
             });
         }).detach();

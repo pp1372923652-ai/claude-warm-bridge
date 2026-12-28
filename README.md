@@ -32,16 +32,16 @@
 
 1. **「打中文攒句 → 回车出地道美式英语」原生输入法**
    - 自研 `fcitx5` C++ 原生插件（`libcageencommit.so`）+ 零残影 GTK3/Cairo 暖风候选窗（绕开 WSLg 残影问题）。
-   - 候选框仍保持熟悉的中文选词，支持光标自由移动、数字/大写英文起手、**反引号 `` `代码词` `` 直输与 `v` 快速英文入草稿**；按 `Enter` 约 **60~120 ms** 离线翻成地道美式英语原生上屏（**冷启动等待期继续敲字自动缓冲回放零吞字**，纯数字/纯英文 0 延迟直出，`Shift+Enter` 原样发中文）。
-2. **100% 纯离线本地双向翻译引擎（RTX GPU / CPU 双模式）**
-   - 基于 `llama.cpp` + 专业端侧翻译模型 **`Hy-MT3-1.8B-Q4_K_M`**（支持兜底回退），**双槽位独立 KV 缓存**（Slot 0 中译英 / Slot 1 英译中互不干扰）+ Keep-Alive 长连接 + 闲置 5 分钟及关 Claude 自动卸载显存。
-   - 中英指令与正文语言物理错开，杜绝指令泄露与模型抢答。
+   - 候选框仍保持熟悉的中文选词，支持光标自由移动、数字/大写英文起手、**反引号 `` `代码词` `` 直输与 `v` 快速英文入草稿**；按 `Enter` 约 **60~150 ms** 离线翻成地道美式英语原生上屏（**按 `Tab` 可先原地预览美式译文再决定发送**，冷启动等待期继续敲字自动缓冲回放零吞字，纯数字/纯英文 0 延迟直出，`Shift+Enter` 原样发中文）。
+2. **100% 纯离线本地双向翻译引擎（`Hy-MT3-1.8B-Q8_0` 五重精调 + GPU/CPU 双模式）**
+   - 基于 `llama.cpp` + 近无损 8-bit 专业端侧翻译模型 **`Hy-MT3-1.8B-Q8_0`**（自动兼容 `Q4_K_M` 与无损 `f16` KV 缓存），**双槽位独立 KV 缓存**（Slot 0 中译英 / Slot 1 英译中互不干扰）+ Keep-Alive 长连接 + 闲置 5 分钟及关 Claude 自动卸载显存。
+   - 严格对齐官方 `ZH ⇄ XX` 原厂中文指令分布，内置 **五重精调管线**：近 1~2 轮活跃对话上下文消歧、语境敏感美式地道术语干预（支持热更新个人词表 `config/glossary.json`）、口语无标点自动分句、0ms 物理守恒硬门控（防丢数字/代码/专有名词与否定极性反转）+ 异常回译自检纠偏、以及孤立短应答护栏（如「对→Yeah.」「错→Nope, not quite.」）。
 3. **确定性无头采集 + Windows 原生贴边伴读窗**
    - **不魔改客户端、不做 HTTPS 解密、不注入调试端口**：使用 Linux 标准只读 W3C WAI-ARIA 契约（`URI + feed + posinset + prose + HTML tag`）精确还原 Markdown、超链接、删除线、分割线与代码块，单线程无头守护进程配 `systemd WatchdogSec=12s` 内核级看门狗，内存仅 ~17 MB。
-   - **Windows 原生 DWM 磁吸伴读窗**：彻底告别 WSLg 窗口病，支持 Z 轴双窗一体浮层、Win11 标题栏同色融合、自动过滤思考加载动画词、**4 档阅读字号切换与记忆（顶栏 `Aa` 或 `Ctrl + / - / 0`）**、点击译文链接走宿主机默认浏览器安全打开、Claude 前台专属 `Ctrl+C` 划译（支持同一段反复划译、复制纯网址零闪卡，且 100% 屏蔽其他 Windows 软件剪贴板）、全文搜索与清空撤销。
-4. **Chat + Claude Code 双栖全格式安全拖放中转**
-   - 解决 WSLg 原生无法拖文件进 Linux 窗口的痛点，同时严守全盘隔离（仅挂载专属 `workspace/`）。
-   - 支持单文件最大 **2 GB** 流式传入：图片/文档/代码自动写入笼内 X11 剪贴板（`image/png` + `text/uri-list`），松手切回 Claude 按 `Ctrl+V` 直接挂附件；`.mp4` 视频与大文件自动备好笼内安全路径，在 Claude Code 按 `Ctrl+V` 直接引用；并自动感知 Claude Code 新产出文件一键打开/定位。
+   - **Windows 原生 DWM 磁吸伴读窗**：彻底告别 WSLg 窗口病，支持 Z 轴双窗一体浮层、**Win11 暗/浅双色原生标题栏实时一体融合**、自动过滤思考加载动画词、**自动保留 Claude 教学示范的粗体引号英文例句与讨论原词**、**4 档阅读字号切换与记忆（顶栏 `Aa` 或 `Ctrl + / - / 0`）**、点击译文链接走宿主机默认浏览器安全打开、Claude 前台专属 `Ctrl+C` 划译（支持同一段反复划译、复制纯网址零闪卡，且 100% 屏蔽其他 Windows 软件剪贴板）、全文搜索与清空撤销。
+4. **微信截图直接 `Ctrl+V` 粘贴 + Chat / Claude Code 双栖 2 GB 拖放中转**
+   - **微信 `Alt+A` / QQ / 系统截图直接粘贴**：原生 64 位 Win32 剪贴板零依赖读取 `image/png`、`PNG` 与 `CF_DIB / CF_DIBV5` 并无损转 PNG，截完图切回 Claude 瞬间自动同步进笼内 X11 剪贴板并轻提示，直接按 `Ctrl+V` 秒贴图片。
+   - **解决 WSLg 原生无法拖文件进 Linux 窗口的痛点**，同时严守全盘隔离（仅挂载专属 `workspace/`）：支持单文件最大 **2 GB** 流式传入，图片/文档/代码自动写入笼内 X11 剪贴板（`image/png` + `text/uri-list`），松手切回 Claude 按 `Ctrl+V` 直接挂附件；`.mp4` 视频与大文件自动备好笼内安全路径，在 Claude Code 按 `Ctrl+V` 直接引用；并自动感知 Claude Code 新产出文件一键打开/定位。
 5. **零常驻控制中心与极速免重启直启**
    - 配套单实例防双开暖风控制中心（状态与双层内存监控、防泄露一键体检、输入法实时预览、安全升级）与零黑框 `quick_start.py` 一键直启；隧道已就绪且节点配置未变时免重启秒过，出口核验支持 `ipinfo.io` / `1.1.1.1` / `ipify` 多源自动兜底，关闭窗口即自动退出零常驻内存。
 
@@ -89,13 +89,15 @@ flowchart LR
 ```powershell
 Copy-Item config/node.example.json config/node.json
 Copy-Item config/ime_prefs.example.json config/ime_prefs.json
+# 可选：自定义个人中译英术语词表（热生效）
+Copy-Item config/glossary.example.json config/glossary.json
 ```
 按注释编辑 `config/node.json` 填入你自己的独享节点参数（`config/node.json` 已被 `.gitignore` 严格忽略）。
 
 ### 2. 初始化 WSL 2 隔离笼与双语组件
 1. 将 Ubuntu 24.04 WSL rootfs 导入为 `claude-cage`（可参考 `scripts/cage_ops.ps1 -Action install-distro`），在笼内运行 `scripts/setup_inside_wsl.sh`。
 2. 在笼内运行 `sudo bash scripts/install_bilingual_stack.sh`（或在 Windows 侧运行 `python scripts/sync_cage_services.py` 一键无感同步编译 C++ 输入法插件并注册全部用户服务）。
-3. 自行从官方发布页获取 `llama.cpp` Linux 预编译二进制与 `tencent/Hy-MT3-1.8B-GGUF` (`Hy-MT3-1.8B-Q4_K_M.gguf`)，放入笼内 `/opt/claude-cage/llama/` 与 `/opt/claude-cage/models/`。
+3. 自行从官方发布页获取 `llama.cpp` Linux 预编译二进制与 `tencent/Hy-MT3-1.8B-GGUF`（推荐 8-bit 近无损 `Hy-MT3-1.8B-Q8_0.gguf`，自动兼容 `Hy-MT3-1.8B-Q4_K_M.gguf`），放入笼内 `/opt/claude-cage/llama/` 与 `/opt/claude-cage/models/`。
 
 ### 3. 启动使用
 - **打开控制中心**：`pythonw scripts/control_center.py`
@@ -106,7 +108,7 @@ Copy-Item config/ime_prefs.example.json config/ime_prefs.json
 
 ## 自动化回归测试
 
-项目内置 19 项纯离线契约回归测试（覆盖异步改标题、`/new` 跳转、第 50+ 条虚拟滚动、Markdown 内联与超链接/分割线还原、思考动画防吞段、极短回复 `No.`、并发不互杀、重复划译防闪卡、多源出口 IP 解析与文件名防穿越）：
+项目内置 22 项纯离线契约回归测试（覆盖异步改标题、`/new` 跳转、第 50+ 条虚拟滚动、Markdown 内联与超链接/分割线还原、思考动画防吞段、极短回复 `No.`、并发不互杀、重复划译防闪卡、多源出口 IP 解析、中译英上下文消歧与五重物理守恒门控、CF_DIB 无损转 PNG 与伴读窗保留英文示范句、文件名防穿越）：
 
 ```powershell
 # 运行全部纯离线单元测试（~1 秒，零副作用）

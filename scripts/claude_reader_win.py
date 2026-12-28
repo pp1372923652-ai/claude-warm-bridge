@@ -24,11 +24,13 @@ import pathlib
 import queue
 import re
 import secrets
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -81,6 +83,52 @@ def unique_upload_path(filename: str) -> pathlib.Path:
         if not cand.exists():
             return cand
     return UPLOADS_DIR / f"{stem}_{int(now)}{ext}"
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)
+
+
+def dib_to_png(dib: bytes) -> bytes | None:
+    """纯标准库零依赖将 Windows CF_DIB / CF_DIBV5（24/32位）位图无损编码为标准 PNG。"""
+    if not dib or len(dib) < 40:
+        return None
+    bi_size, width, height, _planes, bpp, comp = struct.unpack_from("<IiiHHI", dib, 0)
+    if bi_size < 40 or width <= 0 or height == 0 or width > 12000 or abs(height) > 12000:
+        return None
+    if bpp not in (24, 32) or comp not in (0, 3):  # BI_RGB / BI_BITFIELDS
+        return None
+    clr_used = struct.unpack_from("<I", dib, 32)[0]
+    offset = bi_size
+    if comp == 3 and bi_size == 40:
+        offset += 12
+    elif clr_used:
+        offset += clr_used * 4
+
+    top_down = height < 0
+    h = abs(height)
+    stride = ((width * bpp + 31) // 32) * 4
+    if offset + stride * h > len(dib):
+        return None
+
+    # 统一输出标准 24-bit RGB PNG（避免微信/Windows 32-bit DIB 中 Alpha 字节为 0 导致透明黑图）
+    raw_rows = bytearray()
+    row_range = range(h) if top_down else range(h - 1, -1, -1)
+    step = 4 if bpp == 32 else 3
+    for y in row_range:
+        base = offset + y * stride
+        raw_rows.append(0)  # PNG filter type None
+        row = dib[base : base + width * step]
+        out_row = bytearray(width * 3)
+        out_row[0::3] = row[2::step]  # R
+        out_row[1::3] = row[1::step]  # G
+        out_row[2::3] = row[0::step]  # B
+        raw_rows.extend(out_row)
+
+    ihdr = struct.pack(">IIBBBBB", width, h, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(raw_rows), level=1)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
 
 TOKEN = secrets.token_urlsafe(24)
 SHUTDOWN_EVENT = threading.Event()
@@ -140,7 +188,10 @@ class Win32Bridge:
     IMAGE_ICON = 1
     LR_LOADFROMFILE = 0x0010
     LR_DEFAULTSIZE = 0x0040
+    CF_DIB = 8
     CF_UNICODETEXT = 13
+    CF_DIBV5 = 17
+    SRCCOPY = 0x00CC0020
     PW_RENDERFULLCONTENT = 0x00000002
 
     def __init__(self) -> None:
@@ -151,6 +202,27 @@ class Win32Bridge:
         self.dwm = ctypes.windll.dwmapi
         self.gdi = ctypes.windll.gdi32
         self.k32 = ctypes.windll.kernel32
+        # 显式声明 64 位 Win32 剪贴板与内存句柄签名，避免 HGLOBAL 指针被默认 c_int 截断
+        self.u32.RegisterClipboardFormatW.argtypes = [wt.LPCWSTR]
+        self.u32.RegisterClipboardFormatW.restype = wt.UINT
+        self.u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
+        self.u32.IsClipboardFormatAvailable.restype = wt.BOOL
+        self.u32.OpenClipboard.argtypes = [wt.HWND]
+        self.u32.OpenClipboard.restype = wt.BOOL
+        self.u32.CloseClipboard.argtypes = []
+        self.u32.CloseClipboard.restype = wt.BOOL
+        self.u32.GetClipboardData.argtypes = [wt.UINT]
+        self.u32.GetClipboardData.restype = ctypes.c_void_p
+        self.u32.GetClipboardSequenceNumber.argtypes = []
+        self.u32.GetClipboardSequenceNumber.restype = wt.DWORD
+        self.k32.GlobalSize.argtypes = [ctypes.c_void_p]
+        self.k32.GlobalSize.restype = ctypes.c_size_t
+        self.k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        self.k32.GlobalLock.restype = ctypes.c_void_p
+        self.k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        self.k32.GlobalUnlock.restype = wt.BOOL
+        self.fmt_mime_png = int(self.u32.RegisterClipboardFormatW("image/png"))
+        self.fmt_win_png = int(self.u32.RegisterClipboardFormatW("PNG"))
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception:
@@ -182,6 +254,9 @@ class Win32Bridge:
         self.last_clip_seq = int(self.u32.GetClipboardSequenceNumber())
         self.last_clip_text = ""
         self.last_clip_ts = 0.0
+        self.clip_img_pending = False
+        self.clip_img_seen_at = 0.0
+        self.last_clip_img_hash = ""
         self.ignore_clip_until = 0.0
 
     def _window_text(self, hwnd: int) -> str:
@@ -380,10 +455,8 @@ class Win32Bridge:
             return None
         old = self.gdi.SelectObject(hdc_mem, hbmp)
         try:
-            ok = self.u32.PrintWindow(claude_hwnd, hdc_mem, self.PW_RENDERFULLCONTENT)
-            if not ok:
-                return None
             sample_h = min(h, 120)
+            ok = self.u32.PrintWindow(claude_hwnd, hdc_mem, self.PW_RENDERFULLCONTENT)
             bmi = BITMAPINFOHEADER(
                 biSize=ctypes.sizeof(BITMAPINFOHEADER),
                 biWidth=w,
@@ -393,23 +466,27 @@ class Win32Bridge:
                 biCompression=0,
             )
             buf = (ctypes.c_ubyte * (w * sample_h * 4))()
-            if not self.gdi.GetDIBits(hdc_mem, hbmp, 0, sample_h, buf, ctypes.byref(bmi), 0):
-                return None
-            # 采样窗口中部偏上（避开文字与按钮）12x12 区域平均亮度
-            sx0 = max(20, min(w - 30, int(w * 0.48)))
-            sy0 = min(sample_h - 16, 68)
-            lum_sum = cnt = 0
-            for yy in range(sy0, sy0 + 10):
-                row = yy * w * 4
-                for xx in range(sx0, sx0 + 10):
-                    off = row + xx * 4
-                    b, g, r = buf[off], buf[off + 1], buf[off + 2]
-                    lum_sum += 0.299 * r + 0.587 * g + 0.114 * b
-                    cnt += 1
-            if cnt == 0:
-                return None
-            avg = lum_sum / cnt
-            # 全黑（0.0）表示 WSLg 帧未渲染，跳过不误判
+
+            def _avg_lum() -> float:
+                if not self.gdi.GetDIBits(hdc_mem, hbmp, 0, sample_h, buf, ctypes.byref(bmi), 0):
+                    return 0.0
+                sx0 = max(20, min(w - 30, int(w * 0.48)))
+                sy0 = min(sample_h - 16, 68)
+                lum_sum = cnt = 0
+                for yy in range(sy0, sy0 + 10):
+                    row = yy * w * 4
+                    for xx in range(sx0, sx0 + 10):
+                        off = row + xx * 4
+                        b, g, r = buf[off], buf[off + 1], buf[off + 2]
+                        lum_sum += 0.299 * r + 0.587 * g + 0.114 * b
+                        cnt += 1
+                return (lum_sum / cnt) if cnt else 0.0
+
+            avg = _avg_lum() if ok else 0.0
+            # WSLg GPU 硬件加速窗口有时让 PrintWindow 返回全黑帧：当前台正是 Claude 时回退屏幕 DC 采样
+            if avg < 2.0 and int(self.u32.GetForegroundWindow()) == claude_hwnd:
+                if self.gdi.BitBlt(hdc_mem, 0, 0, w, sample_h, hdc_scr, wr[0], wr[1], self.SRCCOPY):
+                    avg = _avg_lum()
             if avg < 2.0:
                 return None
             return "claude-dark" if avg < 135.0 else "claude-light"
@@ -421,14 +498,24 @@ class Win32Bridge:
             self.gdi.DeleteDC(hdc_mem)
             self.u32.ReleaseDC(0, hdc_scr)
 
+    def _open_clipboard(self, retries: int = 5, delay: float = 0.025) -> bool:
+        """带短重试打开 Windows 剪贴板，避免刚好撞上微信/系统写入锁导致丢图或读空。"""
+        if not self.enabled:
+            return False
+        for idx in range(retries):
+            if self.u32.OpenClipboard(0):
+                return True
+            if idx + 1 < retries:
+                time.sleep(delay)
+        return False
+
     def read_clipboard_text(self) -> str:
-        if not self.enabled or not self.u32.OpenClipboard(0):
+        if not self._open_clipboard(retries=3, delay=0.015):
             return ""
         try:
             h = self.u32.GetClipboardData(self.CF_UNICODETEXT)
             if not h:
                 return ""
-            self.k32.GlobalLock.restype = ctypes.c_void_p
             ptr = self.k32.GlobalLock(h)
             if not ptr:
                 return ""
@@ -441,47 +528,136 @@ class Win32Bridge:
         finally:
             self.u32.CloseClipboard()
 
+    def has_clipboard_image(self) -> bool:
+        """零数据读取检测 Windows 剪贴板当前是否包含截图/位图（兼容微信 Alt+A image/png 与 CF_DIB/V5）。"""
+        if not self.enabled:
+            return False
+        for fmt in (self.fmt_mime_png, self.fmt_win_png, self.CF_DIBV5, self.CF_DIB):
+            if fmt and self.u32.IsClipboardFormatAvailable(fmt):
+                return True
+        return False
+
+    def _read_clip_bytes(self, fmt: int) -> bytes:
+        h = self.u32.GetClipboardData(fmt)
+        if not h:
+            return b""
+        sz = int(self.k32.GlobalSize(h))
+        if sz <= 0 or sz > 64 * 1024 * 1024:
+            return b""
+        ptr = self.k32.GlobalLock(h)
+        if not ptr:
+            return b""
+        try:
+            return ctypes.string_at(ptr, sz)
+        finally:
+            self.k32.GlobalUnlock(h)
+
+    def read_clipboard_image_png(self) -> bytes | None:
+        """无损读取剪贴板截图为标准 PNG（微信 Alt+A 直取 image/png，其他软件自动由 CF_DIB/V5 无损编码）。"""
+        if not self._open_clipboard(retries=6, delay=0.025):
+            return None
+        try:
+            for fmt in (self.fmt_mime_png, self.fmt_win_png):
+                if fmt and self.u32.IsClipboardFormatAvailable(fmt):
+                    raw = self._read_clip_bytes(fmt)
+                    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                        return raw
+            for fmt in (self.CF_DIBV5, self.CF_DIB):
+                if self.u32.IsClipboardFormatAvailable(fmt):
+                    dib = self._read_clip_bytes(fmt)
+                    if png := dib_to_png(dib):
+                        return png
+            return None
+        except Exception:
+            return None
+        finally:
+            self.u32.CloseClipboard()
+
+    def _sync_clipboard_image_to_cage(self) -> None:
+        """在用户切回 Claude 窗口时，将刚截好的微信/系统截图秒级桥接进笼内 X11 剪贴板以便直接 Ctrl+V。"""
+        png = self.read_clipboard_image_png()
+        if not png:
+            return
+        digest = hashlib.sha1(png).hexdigest()[:12]
+        if digest == self.last_clip_img_hash:
+            return
+        self.last_clip_img_hash = digest
+        self.ignore_clip_until = time.monotonic() + 1.6
+        dest = unique_upload_path(f"screenshot_{time.strftime('%H%M%S')}.png")
+        try:
+            dest.write_bytes(png)
+        except OSError:
+            return
+        rel = f"uploads/{dest.name}"
+
+        def _stage():
+            res = wsl_json("/clipboard/stage-files", "POST", {"rel_paths": [rel], "mode": "files"}, timeout=4.0)
+            if res and res.get("ok"):
+                broadcast_local("clip_image_ready", {"name": dest.name})
+
+        threading.Thread(target=_stage, daemon=True).start()
+
     def check_claude_clipboard(self, claude_hwnd: int) -> None:
-        """物理白名单剪贴板监测：仅当前台焦点正是 Claude Desktop 时才划译，绝不读取其他软件！"""
-        if not self.enabled or not claude_hwnd or time.monotonic() < self.ignore_clip_until:
+        """双模式安全剪贴板协同：
+        1. 微信 Alt+A / 系统截图直粘桥接：仅记录剪贴板有新图标记，等用户切回 Claude 前台时瞬间同步进笼内 X11；
+        2. 英文划段翻译：物理白名单，仅当前台焦点正是 Claude Desktop 时才读取文本，绝不读其他软件文字。
+        """
+        if not self.enabled or not claude_hwnd:
             return
-        seq = int(self.u32.GetClipboardSequenceNumber())
-        if seq == self.last_clip_seq:
-            return
-        self.last_clip_seq = seq
-        fg = int(self.u32.GetForegroundWindow())
-        if fg != claude_hwnd:
-            self.last_clip_text = ""
-            return
-        txt = self.read_clipboard_text().strip()
         now = time.monotonic()
-        # 仅对 1.2 秒内 WSLg X11 剪贴板桥接的双重序号跳变防抖；用户隔一会再次复制同一段或清空后重复制均正常划译
-        if len(txt) < 2 or (txt == self.last_clip_text and (now - self.last_clip_ts) < 1.2):
+        fg = int(self.u32.GetForegroundWindow())
+        seq = int(self.u32.GetClipboardSequenceNumber())
+
+        if seq != self.last_clip_seq:
+            self.last_clip_seq = seq
+            if now < self.ignore_clip_until:
+                return
+            if self.has_clipboard_image():
+                self.clip_img_pending = True
+                self.clip_img_seen_at = now
+                if fg == claude_hwnd:
+                    self.clip_img_pending = False
+                    self._sync_clipboard_image_to_cage()
+                return
+            self.clip_img_pending = False
+            if fg != claude_hwnd:
+                self.last_clip_text = ""
+                return
+            txt = self.read_clipboard_text().strip()
+            # 仅对 1.2 秒内 WSLg X11 剪贴板桥接的双重序号跳变防抖；用户隔一会再次复制同一段或清空后重复制均正常划译
+            if len(txt) < 2 or (txt == self.last_clip_text and (now - self.last_clip_ts) < 1.2):
+                return
+            self.last_clip_text = txt
+            self.last_clip_ts = now
+            if re.match(r"^\s*https?://\S+\s*$", txt):
+                return
+            digest = hashlib.sha1(txt.encode("utf-8")).hexdigest()[:12]
+            unique_key = f"clip#{digest}#{int(time.time() * 1000)}"
+            threading.Thread(
+                target=lambda: wsl_json(
+                    "/reader/ingest",
+                    "POST",
+                    {
+                        "msg_key": unique_key,
+                        "seq": 0,
+                        "seg": txt,
+                        "sep": "\n\n",
+                        "full_en": txt,
+                        "final": True,
+                        "source": "selection",
+                        "ts": time.strftime("%H:%M"),
+                    },
+                    timeout=3.0,
+                ),
+                daemon=True,
+            ).start()
             return
-        self.last_clip_text = txt
-        self.last_clip_ts = now
-        if re.match(r"^\s*https?://\S+\s*$", txt):
-            return
-        digest = hashlib.sha1(txt.encode("utf-8")).hexdigest()[:12]
-        unique_key = f"clip#{digest}#{int(time.time() * 1000)}"
-        threading.Thread(
-            target=lambda: wsl_json(
-                "/reader/ingest",
-                "POST",
-                {
-                    "msg_key": unique_key,
-                    "seq": 0,
-                    "seg": txt,
-                    "sep": "\n\n",
-                    "full_en": txt,
-                    "final": True,
-                    "source": "selection",
-                    "ts": time.strftime("%H:%M"),
-                },
-                timeout=3.0,
-            ),
-            daemon=True,
-        ).start()
+
+        # 刚在微信/桌面截完图、用户点回 Claude 准备按 Ctrl+V 时（3 分钟内新图）自动无缝桥接进笼内 X11
+        if self.clip_img_pending and fg == claude_hwnd and now >= self.ignore_clip_until:
+            self.clip_img_pending = False
+            if (now - self.clip_img_seen_at) <= 180.0 and self.has_clipboard_image():
+                self._sync_clipboard_image_to_cage()
 
     def close_reader_window(self) -> None:
         if not self.enabled:
@@ -685,7 +861,7 @@ class WorkspaceWatcher:
 
 
 def resolve_workspace_file(rel_path: str) -> pathlib.Path | None:
-    """严格白名单解析 <project>/workspace 内文件，防止越权打开任意路径。"""
+    """严格白名单解析 workspace 内文件，防止越权打开任意路径。"""
     try:
         root = WORKSPACE_DIR.resolve()
         clean = str(rel_path or "").replace("\\", "/").lstrip("/")
@@ -735,6 +911,8 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
                 return self.send_error(HTTPStatus.FORBIDDEN)
             st = wsl_json("/reader/state", timeout=1.2) or {}
             init_theme = st.get("theme") if st.get("theme") in ("claude-dark", "claude-light") else "claude-dark"
+            with WIN_STATE_LOCK:
+                WIN_STATE["theme"] = init_theme
             init_hex = "#1C1B1A" if init_theme == "claude-dark" else "#FAF9F5"
             raw = (
                 READER_HTML.read_text("utf-8")
@@ -798,6 +976,11 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
                                 if ev_name == "init":
                                     with WIN_STATE_LOCK:
                                         data["snapped"] = WIN_STATE["snapped"]
+                                        if data.get("theme") in ("claude-dark", "claude-light"):
+                                            WIN_STATE["theme"] = data["theme"]
+                                elif ev_name == "theme" and data.get("theme") in ("claude-dark", "claude-light"):
+                                    with WIN_STATE_LOCK:
+                                        WIN_STATE["theme"] = data["theme"]
                                 try:
                                     out_q.put_nowait((ev_name, data))
                                 except queue.Full:
@@ -848,6 +1031,9 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
             return self._json(wsl_json("/history/restore", "POST", {}) or {"ok": False})
         if path == "/api/theme":
             b = self._body()
+            if b.get("theme") in ("claude-dark", "claude-light"):
+                with WIN_STATE_LOCK:
+                    WIN_STATE["theme"] = b["theme"]
             return self._json(wsl_json("/reader/theme", "POST", b) or {"ok": False})
         if path == "/api/upload-file":
             try:

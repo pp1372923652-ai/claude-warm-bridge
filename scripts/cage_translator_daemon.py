@@ -28,9 +28,11 @@ LLAMA_HOST, LLAMA_PORT = "127.0.0.1", 18766
 
 LLAMA_DIR = pathlib.Path("/opt/claude-cage/llama")
 LLAMA_BIN = LLAMA_DIR / "llama-server"
+HYMT3_Q8_MODEL = pathlib.Path("/opt/claude-cage/models/Hy-MT3-1.8B-Q8_0.gguf")
 HYMT3_MODEL = pathlib.Path("/opt/claude-cage/models/Hy-MT3-1.8B-Q4_K_M.gguf")
 QWEN4B_MODEL = pathlib.Path("/opt/claude-cage/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
 PREFS_FILE = pathlib.Path.home() / ".config" / "claude-cage" / "translate_prefs.json"
+GLOSSARY_FILE = pathlib.Path.home() / ".config" / "claude-cage" / "glossary.json"
 HISTORY_FILE = pathlib.Path.home() / ".local" / "share" / "claude-cage" / "reader_history.json"
 DETECTED_THEME_FILE = pathlib.Path("/tmp/claude-cage-detected-theme")
 WORKSPACE_ROOT = pathlib.Path.home() / "workspace"
@@ -59,24 +61,110 @@ HY_USR = "<｜hy_User｜>"
 HY_AST = "<｜hy_Assistant｜>"
 HY_STOPS = ["<｜hy_place▁holder▁no▁2｜>", "<｜hy_User｜>", "<｜hy_place▁holder▁no▁8｜>"]
 
-# 中译英严格用官方英文指令（与中文正文语言物理错开，100% 杜绝提示词泄露与抢答）
-HY_ZH2EN_PREFIX = {
-    "natural": (
-        f"{HY_BOS}{HY_USR}Translate the following text into natural, idiomatic American English. "
-        "Note that you should only output the translated result without any additional explanation:\n\n"
-    ),
-    "casual": (
-        f"{HY_BOS}{HY_USR}Please translate the following text into American English. "
-        "Note that the translation style must strictly conform to [relaxed, casual everyday American spoken English]:\n\n"
-    ),
-    "formal": (
-        f"{HY_BOS}{HY_USR}Please translate the following text into American English. "
-        "Note that the translation style must strictly conform to [polished, professional American business English]:\n\n"
-    ),
+# 严格遵循腾讯 Hy-MT3 官方训练分布（ZH <-> XX 使用中文原厂指令 + 完整"美式英语"目标语名称）
+# 实测证明：英文指令会导致 1.8B 对中文短句/单字先验退化（如"对"误译为"for"、"我想说的是对"误译为"about it"）；
+# 切回原厂中文指令并引入近期对话上下文后，准确传意与美式自然度同步大幅提升。
+HY_ZH2EN_TARGETS = {
+    "natural": "地道的美式英语",
+    "casual": "地道的美式英语",
+    "formal": "专业得体的美式职场英语",
 }
-# 英译中严格用官方中文指令（与英文正文语言物理错开，100% 保留 Markdown 格式与代码原样）
+HY_ZH2EN_TEMP = {
+    "natural": 0.10,
+    "casual": 0.22,
+    "formal": 0.08,
+}
+HY_ZH2EN_EN_FALLBACK = (
+    f"{HY_BOS}{HY_USR}Translate the following text into natural, idiomatic American English. "
+    "Note that you should only output the translated result without any additional explanation:\n\n"
+)
+
+# 信息论欠定的极短孤立中文聊天应答词消歧表（仅在无上下文或模型误译成孤立介词/错词时兜底）
+SHORT_CHAT_REPLIES: dict[str, dict[str, str]] = {
+    "对": {"natural": "Yeah.", "casual": "Yeah.", "formal": "Yes."},
+    "对的": {"natural": "Yeah, that's right.", "casual": "Yeah.", "formal": "Yes, that's correct."},
+    "对呀": {"natural": "Yeah.", "casual": "Yeah!", "formal": "Yes."},
+    "没错": {"natural": "Exactly.", "casual": "Yep, exactly.", "formal": "That's right."},
+    "是的": {"natural": "Yes.", "casual": "Yeah.", "formal": "Yes."},
+    "是": {"natural": "Yes.", "casual": "Yeah.", "formal": "Yes."},
+    "嗯": {"natural": "Yeah.", "casual": "Yeah.", "formal": "Yes, got it."},
+    "嗯嗯": {"natural": "Yeah, got it.", "casual": "Yep.", "formal": "Understood."},
+    "行": {"natural": "Sounds good.", "casual": "Sounds good.", "formal": "Sure, that works."},
+    "中": {"natural": "Sounds good.", "casual": "Sounds good.", "formal": "Sure, that works."},
+    "好": {"natural": "Sounds good.", "casual": "Sounds good.", "formal": "Sure."},
+    "好的": {"natural": "Sounds good.", "casual": "Okay, sounds good.", "formal": "Sure, sounds good."},
+    "可以": {"natural": "Sounds good.", "casual": "Works for me.", "formal": "That works."},
+    "不是": {"natural": "Not quite.", "casual": "Nope.", "formal": "Not quite."},
+    "不对": {"natural": "Not quite.", "casual": "Nope, not quite.", "formal": "Not quite right."},
+    "错": {"natural": "Nope, not quite.", "casual": "Nope!", "formal": "Not quite."},
+    "错了": {"natural": "Nope, not quite.", "casual": "Nope, wrong guess!", "formal": "Not quite."},
+    "猜错了": {"natural": "Nope, wrong guess!", "casual": "Nope, try again!", "formal": "Not quite right."},
+    "答对了": {"natural": "You got it!", "casual": "Spot on!", "formal": "That's right."},
+    "猜对了": {"natural": "You got it!", "casual": "Nailed it!", "formal": "That's right."},
+    "再猜": {"natural": "Guess again!", "casual": "Try again!", "formal": "Feel free to guess again."},
+    "没": {"natural": "Nope.", "casual": "Nope.", "formal": "No."},
+    "没了": {"natural": "That's all.", "casual": "Nope, that's it.", "formal": "Nothing else, thanks."},
+    "没有了": {"natural": "That's all.", "casual": "Nope, that's it.", "formal": "Nothing else, thanks."},
+    "算了": {"natural": "Never mind.", "casual": "Never mind.", "formal": "Never mind, let's skip it."},
+    "懂了": {"natural": "Got it.", "casual": "Got it.", "formal": "Understood."},
+    "明白了": {"natural": "Got it, makes sense.", "casual": "Got it.", "formal": "Understood."},
+}
+BAD_ISOLATED_WORDS = {"for", "to", "regarding", "about", "go", "gone", "line", "row", "middle", "in", "not", "wrong", "error", "mistake", "false"}
+CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+# 语境敏感的内置美式地道术语干预规则（仅在源句命中且符合语境时动态按腾讯 Hy-MT3 原厂模板注入，零误伤、未命中零开销）
+# 格式: (中文触发词, 地道美式表达, 可选正则守卫/额外要求)
+BUILTIN_ZH2EN_GLOSSARY: list[tuple[str, str, str]] = [
+    ("请用中文回答", "Please reply in Chinese", ""),
+    ("用中文回答", "reply in Chinese", ""),
+    ("用中文回复", "reply in Chinese", ""),
+    ("充会员", "subscribe to", ""),
+    ("开会员", "subscribe to", ""),
+    ("续费会员", "renew the subscription", ""),
+    ("充值", "subscribe to", r"(?:会员|pro|plus|max|套餐|订阅)"),
+    ("帮我", "Could you", r"^(?:(?:请|麻烦|顺手|能不能|可以|再|先|直接|快|帮忙)\s*)*帮我|[，,。！？]\s*(?:(?:请|麻烦|顺手|能不能|可以|再|先|直接)\s*)*帮我"),
+    ("我打算", "I'm going to", ""),
+    ("打算去", "going to", ""),
+    ("不用那么麻烦", "no need for all that hassle", ""),
+    ("太麻烦", "too much of a hassle", ""),
+    ("麻烦", "hassle", r"(?!你|您|帮|把|给)"),
+    ("顺手", "while you're at it", ""),
+    ("踩坑", "hit a snag", ""),
+    ("崩了", "crashed", ""),
+    ("闪退", "crashes", ""),
+    ("卡住了", "got stuck", ""),
+    ("卡死", "froze", ""),
+    ("搞定", "all set", ""),
+    ("很可以", "pretty solid", ""),
+    ("靠谱", "reliable", ""),
+    ("凑合", "good enough", ""),
+    ("白嫖", "get for free", ""),
+    ("拉满", "maxed out", ""),
+    ("折腾", "mess around with", ""),
+    ("报错", "throws an error", ""),
+    ("复现", "reproduce", ""),
+    ("回退", "roll back", ""),
+    ("重跑", "rerun", ""),
+    ("打不开", "won't open", ""),
+    ("发不过去", "won't go through", ""),
+    ("划译", "highlight-to-translate", ""),
+    ("盲检", "blind audit", ""),
+    ("硬编码", "hardcoded", ""),
+    ("热更新", "hot-reload", ""),
+]
+
+_USER_GLOSSARY_CACHE: tuple[float, dict[str, str]] = (0.0, {})
+
+NEG_ZH_RE = re.compile(r"(?:不要再?|别再?|千万别|不能|不是|不对|没有|没(?!问题|事|错|关系)|不用(?!谢|客气)|不行|打不开|发不出|发不过去|不要|无需|不需要)")
+NEG_EN_RE = re.compile(
+    r"\b(?:not|no|never|without|nope|nothing|none|neither|nor|stop|avoid|skip|fail(?:ed|s|ing)?|unable|refuse|wrong|incorrect|broken|stuck|crash(?:ed|es|ing)?)\b|n['’]t\b",
+    re.IGNORECASE,
+)
+
+# 英译中严格用官方中文指令（100% 保留 Markdown 格式与代码原样；讨论英文原词时保留原词防双语回译误会）
 HY_EN2ZH_PREFIX = (
     f"{HY_BOS}{HY_USR}将以下文本翻译为自然流畅的简体中文，严格保留Markdown格式、粗体斜体标记、行内代码与专有名词原样不变，"
+    "当原文用引号专门讨论某个英文单词或短语本身时保留原英文词并可附中文释义，"
     "注意只需要输出翻译后的结果，不要额外解释：\n\n"
 )
 
@@ -92,7 +180,9 @@ URL_ONLY_RE = re.compile(r"^\s*https?://\S+\s*$")
 
 
 def active_model() -> tuple[pathlib.Path, bool]:
-    """返回 (当前生效模型路径, 是否为 Hy-MT3 架构)。"""
+    """返回 (当前生效模型路径, 是否为 Hy-MT3 架构)；优先加载 8-bit 近无损 Hy-MT3-1.8B-Q8_0。"""
+    if HYMT3_Q8_MODEL.exists():
+        return HYMT3_Q8_MODEL, True
     if HYMT3_MODEL.exists():
         return HYMT3_MODEL, True
     return QWEN4B_MODEL, False
@@ -100,7 +190,7 @@ def active_model() -> tuple[pathlib.Path, bool]:
 
 def normalize_prefs(raw: dict) -> dict:
     cfg = {**DEFAULT_PREFS, **{k: raw[k] for k in DEFAULT_PREFS if k in raw}}
-    if cfg["en_style"] not in HY_ZH2EN_PREFIX:
+    if cfg["en_style"] not in HY_ZH2EN_TARGETS:
         cfg["en_style"] = "natural"
     if cfg["device_mode"] not in ("gpu", "cpu"):
         cfg["device_mode"] = "gpu"
@@ -222,11 +312,188 @@ def split_markdown_segments(text: str, max_chars: int = 1100) -> list[tuple[str,
     return segs
 
 
-def build_zh2en_req(style: str, text: str, is_hymt3: bool) -> tuple[str, list[str]]:
+def normalize_zh_input(text: str) -> str:
+    """口语无标点自动分句规范化：仅在反引号代码外，把纯汉字之间的孤立空格转为中文逗号，保护英文/数字/代码空格。"""
     one_line = " ".join(ln.strip() for ln in text.splitlines() if ln.strip())
+    parts = re.split(r"(`[^`]+`)", one_line)
+    for i in range(0, len(parts), 2):
+        parts[i] = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "，", parts[i])
+    return "".join(parts)
+
+
+def load_user_glossary() -> dict[str, str]:
+    global _USER_GLOSSARY_CACHE
+    try:
+        if not GLOSSARY_FILE.exists():
+            return {}
+        mt = GLOSSARY_FILE.stat().st_mtime
+        if mt == _USER_GLOSSARY_CACHE[0]:
+            return _USER_GLOSSARY_CACHE[1]
+        raw = json.loads(GLOSSARY_FILE.read_text(encoding="utf-8-sig"))
+        mapping = raw.get("zh2en", raw) if isinstance(raw, dict) else {}
+        clean = {str(k).strip(): str(v).strip() for k, v in mapping.items() if str(k).strip() and str(v).strip() and not str(k).startswith("_")}
+        _USER_GLOSSARY_CACHE = (mt, clean)
+        return clean
+    except Exception:
+        return {}
+
+
+def match_zh2en_glossary(text: str, extra_terms: dict[str, str] | None = None, max_terms: int = 4) -> list[tuple[str, str]]:
+    """语境敏感地匹配需通过 Hy-MT3 官方术语干预模板注入的词条（用户词表优先，最长匹配，零误伤）。"""
+    hits: list[tuple[str, str]] = []
+    seen_src: set[str] = set()
+    # 1. 额外动态锚定词（如物理守恒门控纠偏时强制保留的文件名/代码词）
+    if extra_terms:
+        for k, v in extra_terms.items():
+            if k and v and k not in seen_src:
+                hits.append((k, v))
+                seen_src.add(k)
+    # 2. 用户自定义词表（优先级高于内置）
+    user_map = load_user_glossary()
+    for k in sorted(user_map, key=len, reverse=True):
+        if len(hits) >= max_terms:
+            return hits
+        if k in text and k not in seen_src and not any(k in prev for prev in seen_src):
+            hits.append((k, user_map[k]))
+            seen_src.add(k)
+    # 3. 内置语境敏感美式地道词表
+    for k, v, guard in BUILTIN_ZH2EN_GLOSSARY:
+        if len(hits) >= max_terms:
+            break
+        if k not in text or k in seen_src or any(k in prev for prev in seen_src):
+            continue
+        if guard and not re.search(guard, text, re.IGNORECASE):
+            continue
+        hits.append((k, v))
+        seen_src.add(k)
+    return hits
+
+
+def check_zh2en_faithfulness(src_zh: str, cand_en: str) -> tuple[list[str], dict[str, str]]:
+    """0ms 物理守恒硬门控：检查实体/数字/代码词守恒、否定极性、长度压缩比与中文残留。"""
+    issues: list[str] = []
+    missing_anchors: dict[str, str] = {}
+    en = (cand_en or "").strip()
+    if not en:
+        return ["empty"], {}
+    if CJK_CHAR_RE.search(en):
+        issues.append("cjk_leak")
+
+    en_low = en.lower()
+    # 1. 反引号代码/文件名必须原样保留
+    for code_tok in re.findall(r"`([^`\n]+)`", src_zh):
+        tok = code_tok.strip()
+        if len(tok) >= 2 and tok.lower() not in en_low:
+            issues.append(f"missing_code:{tok}")
+            missing_anchors[tok] = tok
+
+    # 2. 2 位以上数字/小数/端口号守恒（放过单个数字 1，常自然翻成 a/one）
+    src_no_code = re.sub(r"`[^`\n]+`", " ", src_zh)
+    for num in re.findall(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?(?![A-Za-z0-9_.])", src_no_code):
+        if len(num) >= 2 and num not in en:
+            issues.append(f"missing_num:{num}")
+            missing_anchors[num] = num
+
+    # 3. 长度 >= 3 的英文专有名词/文件名守恒
+    for word in re.findall(r"\b[A-Za-z][A-Za-z0-9_.-]{2,}\b", src_no_code):
+        if word.lower() not in en_low:
+            issues.append(f"missing_en:{word}")
+            missing_anchors[word] = word
+
+    # 4. 否定极性守恒（防止“别删/不要/没/不是”被翻成肯定句）
+    if NEG_ZH_RE.search(src_no_code) and not NEG_EN_RE.search(en):
+        issues.append("lost_negation")
+
+    # 5. 信息压缩比异常拦截（抓死 "请用中文回答我" -> "I need to" 或短句复读长上文）
+    zh_cnt = len(CJK_CHAR_RE.findall(src_no_code))
+    en_words = re.findall(r"[A-Za-z0-9']+", en)
+    if zh_cnt >= 6 and len(en_words) <= 2:
+        issues.append("severe_truncation")
+    if 0 < zh_cnt <= 10 and len(en_words) > max(26, zh_cnt * 4 + 8):
+        issues.append("context_hallucination")
+
+    return issues, missing_anchors
+
+
+def cycle_zh_similarity(src_zh: str, back_zh: str) -> float:
+    """去虚词单字/双字混合 + 肯定否定极性对齐的回译保真度打分，避免被字面虚词复读误导。"""
+    stop_chars = set("的了呢啊吧嘛呀着过就都也把被")
+
+    def feat(s: str) -> tuple[set[str], set[str]]:
+        clean = re.sub(r"[\s，。！？,.!?:：;；、\"'“”‘’()（）\-—~～]+", "", s.lower())
+        core = "".join(c for c in clean if c not in stop_chars) or clean
+        u = set(core)
+        # 归一高频口语同义核心词（如“对/是的”“回复/回答”“不要/别”）
+        if re.search(r"(?:^|是|说|指)(?:对|是的|没错|正确)", clean):
+            u.add("__AFFIRM__")
+        if NEG_ZH_RE.search(clean):
+            u.add("__NEG__")
+        if any(w in clean for w in ("回答", "回复")):
+            u.add("__REPLY__")
+        if any(w in clean for w in ("回顾", "回头看", "回看")):
+            u.add("__LOOKBACK__")
+        b = {core[i : i + 2] for i in range(len(core) - 1)} if len(core) > 1 else set()
+        return u, b
+
+    u1, b1 = feat(src_zh)
+    u2, b2 = feat(back_zh)
+    if not u1 or not u2:
+        return 0.0
+    f1_u = (2.0 * len(u1 & u2)) / (len(u1) + len(u2))
+    f1_b = (2.0 * len(b1 & b2)) / (len(b1) + len(b2)) if (b1 and b2) else f1_u
+    return 0.65 * f1_u + 0.35 * f1_b
+
+
+def lookup_short_chat_reply(text: str, style: str) -> str | None:
+    """识别整句严格属于高频孤立聊天应答词的情况，防止无上文时单字多义误译成介词（如"对"->"for"）。"""
+    norm = re.sub(r"[\s。！!？?，,、~～.]+$", "", text.strip())
+    norm = re.sub(r"^[\s，,]+", "", norm)
+    entry = SHORT_CHAT_REPLIES.get(norm)
+    if not entry:
+        return None
+    return entry.get(style, entry["natural"])
+
+
+def build_zh2en_req(
+    style: str,
+    text: str,
+    is_hymt3: bool,
+    context: str = "",
+    force_en_prompt: bool = False,
+    glossary_hits: list[tuple[str, str]] | None = None,
+) -> tuple[str, list[str]]:
+    one_line = normalize_zh_input(text)
     if is_hymt3:
-        prefix = HY_ZH2EN_PREFIX.get(style, HY_ZH2EN_PREFIX["natural"])
-        return f"{prefix}{one_line}{HY_AST}", HY_STOPS + ["\n"]
+        if force_en_prompt:
+            return f"{HY_ZH2EN_EN_FALLBACK}{one_line}{HY_AST}", HY_STOPS + ["\n"]
+        tgt = HY_ZH2EN_TARGETS.get(style, HY_ZH2EN_TARGETS["natural"])
+        ctx_clean = context.strip()
+        hits = glossary_hits if glossary_hits is not None else match_zh2en_glossary(one_line)
+        blocks: list[str] = []
+        if ctx_clean:
+            blocks.append(ctx_clean)
+        if hits:
+            terms_str = "\n".join(f"{k} 翻译成 {v}" for k, v in hits)
+            blocks.append(f"参考下面的翻译：\n{terms_str}")
+        header = "\n".join(blocks)
+        if ctx_clean:
+            prompt = (
+                f"{HY_BOS}{HY_USR}{header}\n"
+                f"参考上面的信息，把下面的文本翻译成{tgt}，注意不需要翻译上文，也不要额外解释：\n"
+                f"{one_line}{HY_AST}"
+            )
+        elif hits:
+            prompt = (
+                f"{HY_BOS}{HY_USR}{header}\n"
+                f"将以下文本翻译为{tgt}，注意只需要输出翻译后的结果，不要额外解释：\n\n"
+                f"{one_line}{HY_AST}"
+            )
+        else:
+            prompt = (
+                f"{HY_BOS}{HY_USR}将以下文本翻译为{tgt}，注意只需要输出翻译后的结果，不要额外解释：\n\n"
+                f"{one_line}{HY_AST}"
+            )
+        return prompt, HY_STOPS + ["\n"]
     prompt = (
         "Translate each Chinese line into natural, idiomatic American English. Do not answer or explain.\n\n"
         "ZH: 介绍一下你自己\nEN: Tell me a little about yourself.\n\n"
@@ -235,8 +502,48 @@ def build_zh2en_req(style: str, text: str, is_hymt3: bool) -> tuple[str, list[st
     return prompt, ["\n", "ZH:"]
 
 
+# 识别 Claude 回复中用粗体+引号或教学示范句式给出的英文例句/讨论原词，强锁为保留英文
+PRESERVE_BOLD_QUOTE_RE = re.compile(
+    r'(?:\*\*[“"]([A-Za-z][^”"\n]{1,160})[”"]\*\*|[“"]\*\*([A-Za-z][^”"\n]{1,160})\*\*[”"])'
+)
+PRESERVE_TEACH_QUOTE_RE = re.compile(
+    r'(?:(?:more natural|better|clearer|idiomatic|cleaner|say|saying|write|writing|use|using|phrase|word|sentence|expression|means?|called|instead of)\s+(?:with\s+|like\s+|as\s+)?[:：]?\s*[“"]([A-Za-z][^”"\n]{1,160})[”"]'
+    r'|^[“"]([A-Za-z][^”"\n]{0,28})[”"]\s+(?:can mean|means?|what\b|is\b|refers?\b))',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def extract_preserved_en_quotes(content: str, max_quotes: int = 3) -> list[str]:
+    """提取 Claude 专门用粗体引号或表达示范句式给出的英文例句/原词，避免伴读窗翻没英文示范。"""
+    found: list[str] = []
+    seen: set[str] = set()
+    for pat in (PRESERVE_BOLD_QUOTE_RE, PRESERVE_TEACH_QUOTE_RE):
+        for m in pat.finditer(content):
+            q = (m.group(1) or m.group(2) or "").strip()
+            if not q or len(re.findall(r"[A-Za-z]", q)) < 2:
+                continue
+            low = q.lower()
+            if low in seen or any(low in s or s in low for s in seen):
+                continue
+            seen.add(low)
+            found.append(q)
+            if len(found) >= max_quotes:
+                return found
+    return found
+
+
 def build_en2zh_req(content: str, is_hymt3: bool) -> tuple[str, list[str]]:
     if is_hymt3:
+        keep_quotes = extract_preserved_en_quotes(content)
+        if keep_quotes:
+            # 利用 Hy-MT3 官方原厂术语干预模板强锁英文例句/原词不翻，确保用户一眼看到 Claude 推荐的英文写法
+            terms = "\n".join(f"{q} 翻译成 “{q}”" for q in keep_quotes)
+            prompt = (
+                f"{HY_BOS}{HY_USR}参考下面的翻译：\n{terms}\n"
+                "将以下文本翻译为自然流畅的简体中文，严格保留Markdown格式、粗体斜体标记、行内代码与参考翻译中的英文原句，"
+                f"注意只需要输出翻译后的结果，不要额外解释：\n\n{content}{HY_AST}"
+            )
+            return prompt, HY_STOPS
         return f"{HY_EN2ZH_PREFIX}{content}{HY_AST}", HY_STOPS
     return f"{QWEN_EN2ZH_PREFIX}{content}</source><|im_end|>\n<|im_start|>assistant\n", ["<|im_end|>", "<|endoftext|>"]
 
@@ -390,7 +697,8 @@ class LlamaManager:
             "-c", "4096", "-np", "2", "-b", "512", "-t", "4",
             "--no-webui", "--load-mode", "none",
         ]
-        cmd += ["-ngl", "99", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"] if mode == "gpu" else ["-ngl", "0", "--device", "none"]
+        # 1.8B 在 8GB 显存下使用默认无损 f16 KV 缓存，彻底消除注意力层的 8-bit 量化抖动
+        cmd += ["-ngl", "99", "--flash-attn", "on"] if mode == "gpu" else ["-ngl", "0", "--device", "none"]
         with open("/tmp/claude-cage-llama.log", "wb") as fp:
             self._proc = subprocess.Popen(cmd, stdout=fp, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         self._dev = mode
@@ -531,15 +839,60 @@ class ReaderHub:
         if not self._history_file.exists():
             return
         try:
+            file_mtime = self._history_file.stat().st_mtime
             data = json.loads(self._history_file.read_text(encoding="utf-8"))
             if isinstance(data, list):
                 self._items = [x for x in data if isinstance(x, dict)][-MAX_HISTORY:]
                 self._seq = max((int(x.get("id", 0)) for x in self._items), default=0)
-                for it in self._items:
+                for idx, it in enumerate(self._items):
+                    if "epoch" not in it and idx >= len(self._items) - 2:
+                        # 兼容旧历史文件：仅对最后 2 条赋予文件修改时间，热更新重启不丢当前对话上下文
+                        it["epoch"] = file_mtime
                     if mk := it.get("msg_key"):
                         self._done_keys.add(str(mk))
         except Exception:
             pass
+
+    def recent_chat_context(
+        self,
+        max_turns: int = 2,
+        max_age_sec: float = 600.0,
+        max_chars: int = 440,
+        now_ts: float | None = None,
+    ) -> str:
+        """提取最近 1~2 轮活跃聊天上文（仅限近 10 分钟内、排除划译选段，长回复优先保留末尾提问句）。"""
+        now = time.time() if now_ts is None else now_ts
+        selected: list[str] = []
+        with self._lock:
+            candidates = list(self._items)
+        for it in reversed(candidates):
+            if len(selected) >= max_turns:
+                break
+            if it.get("source") == "selection":
+                continue
+            ep = float(it.get("epoch") or 0.0)
+            if ep <= 0.0 or (now - ep) > max_age_sec:
+                continue
+            role = "Claude" if it.get("role") == "assistant" else "User"
+            raw_en = str(it.get("en") or "").strip()
+            if not raw_en:
+                continue
+            # 去掉代码块噪音并单行折叠，长回复保留末尾部分（提问与核心结论通常在结尾）
+            clean = FENCED_CODE_RE.sub(" [code] ", raw_en)
+            clean = re.sub(r"\s+", " ", clean).strip()
+            if not clean:
+                continue
+            per_limit = 260 if role == "Claude" else 140
+            if len(clean) > per_limit:
+                tail = clean[-per_limit:]
+                sp = tail.find(" ")
+                clean = ("..." + tail[sp + 1 :]) if 0 < sp < 32 else ("..." + tail)
+            selected.append(f"{role}: {clean}")
+        selected.reverse()
+        ctx = "\n".join(selected)
+        if len(ctx) > max_chars:
+            ctx = ctx[-max_chars:]
+        return ctx
 
     def _save_history(self) -> None:
         try:
@@ -636,6 +989,7 @@ class ReaderHub:
                 "en": en,
                 "source": source,
                 "ts": time.strftime("%H:%M"),
+                "epoch": time.time(),
                 "streaming": False,
             }
             if role == "user":
@@ -811,6 +1165,7 @@ class ReaderHub:
                 self._seq += 1
                 card["id"] = self._seq
                 card["zh"] = final_zh
+                card["epoch"] = time.time()
                 card["streaming"] = False
                 self._items = (self._items + [card])[-MAX_HISTORY:]
                 self._save_history()
@@ -1046,24 +1401,85 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             if not text:
                 return self._send_json({"ok": False, "error": "空文本"}, 400)
             if direction == "zh2en":
-                return self._zh2en(text, str(b.get("style") or load_prefs()["en_style"]), bool(b.get("record_history", True)))
+                use_ctx = bool(b.get("use_context", True))
+                custom_ctx = b.get("context")
+                return self._zh2en(
+                    text,
+                    str(b.get("style") or load_prefs()["en_style"]),
+                    bool(b.get("record_history", True)),
+                    context=str(custom_ctx) if isinstance(custom_ctx, str) else (HUB.recent_chat_context() if use_ctx else ""),
+                )
             if direction == "en2zh":
                 return self._en2zh(text, stream=bool(b.get("stream", False)))
             return self._send_json({"ok": False, "error": f"不支持的方向: {direction}"}, 400)
         self.send_error(HTTPStatus.NOT_FOUND)
 
-    def _zh2en(self, text: str, style: str, record: bool) -> None:
+    def _zh2en(self, text: str, style: str, record: bool, context: str = "") -> None:
         assert MANAGER is not None and HUB is not None
         t0 = time.monotonic()
+        # 无上下文且整句属于极短孤立口语应答词时直接 0ms 消歧（根绝"对"->"for"、"行"->"Go"）
+        short_fallback = lookup_short_chat_reply(text, style)
+        if short_fallback and not context.strip():
+            if record:
+                HUB.append_completed("user", text, short_fallback, "ime")
+            return self._send_json({
+                "ok": True, "text": short_fallback, "device": MANAGER._dev or "instant",
+                "style": style, "used_context": False, "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            })
+
         MANAGER.mark_busy(1)
         try:
             dev = MANAGER.ensure_ready()
-            prompt, stops = build_zh2en_req(style, text, MANAGER.is_hymt3)
-            raw = llama_complete(prompt, max(96, min(512, len(text) * 4 + 48)), 0.15, stops, id_slot=0, is_hymt3=MANAGER.is_hymt3)
-            en = clean_zh2en(raw, text) or text
+            temp = HY_ZH2EN_TEMP.get(style, 0.10) if MANAGER.is_hymt3 else 0.15
+            max_tok = max(96, min(512, len(text) * 4 + 48))
+            norm_src = normalize_zh_input(text)
+            hits = match_zh2en_glossary(norm_src) if MANAGER.is_hymt3 else []
+            prompt, stops = build_zh2en_req(style, text, MANAGER.is_hymt3, context=context, glossary_hits=hits)
+            raw = llama_complete(prompt, max_tok, temp, stops, id_slot=0, is_hymt3=MANAGER.is_hymt3)
+            en = clean_zh2en(raw, text)
+            refined = False
+
+            # 0ms 物理守恒硬门控 + 条件触发回译自检纠偏（正常句子 0 额外开销，仅疑似翻车时秒级自愈）
+            if MANAGER.is_hymt3:
+                issues, anchors = check_zh2en_faithfulness(norm_src, en)
+                if issues:
+                    use_en_fb = ("cjk_leak" in issues) or ("severe_truncation" in issues)
+                    retry_ctx = "" if ("context_hallucination" in issues or use_en_fb) else context
+                    retry_hits = match_zh2en_glossary(norm_src, extra_terms=anchors, max_terms=6) if anchors else hits
+                    p2, s2 = build_zh2en_req(
+                        style,
+                        text,
+                        True,
+                        context=retry_ctx,
+                        force_en_prompt=use_en_fb,
+                        glossary_hits=retry_hits,
+                    )
+                    raw2 = llama_complete(p2, max_tok, 0.06, s2, id_slot=0, is_hymt3=True)
+                    en2 = clean_zh2en(raw2, text)
+                    issues2, _ = check_zh2en_faithfulness(norm_src, en2)
+                    if en2 and len(issues2) < len(issues):
+                        en, refined = en2, True
+                    elif en2 and en and en2 != en and len(issues2) == len(issues) and not CJK_CHAR_RE.search(en2):
+                        # 缺陷数打平时用 Slot 1 极速反向回译比对原意保真度，择优输出
+                        bt1_p, bt1_s = build_en2zh_req(en, True)
+                        bt2_p, bt2_s = build_en2zh_req(en2, True)
+                        bt1 = llama_complete(bt1_p, max_tok, 0.05, bt1_s, id_slot=1, is_hymt3=True)
+                        bt2 = llama_complete(bt2_p, max_tok, 0.05, bt2_s, id_slot=1, is_hymt3=True)
+                        if cycle_zh_similarity(norm_src, bt2) > cycle_zh_similarity(norm_src, bt1):
+                            en, refined = en2, True
+
+            # 孤立短应答词防介词错译保险（如极端上下文下仍把"对"误吐成"for"或"regarding"）
+            if short_fallback and (not en or en.lower().strip(".!? ") in BAD_ISOLATED_WORDS):
+                en = short_fallback
+
+            en = en or text
             if record:
                 HUB.append_completed("user", text, en, "ime")
-            self._send_json({"ok": True, "text": en, "device": dev, "style": style, "elapsed_ms": int((time.monotonic() - t0) * 1000)})
+            self._send_json({
+                "ok": True, "text": en, "device": dev, "style": style,
+                "used_context": bool(context.strip()), "glossary_hits": len(hits),
+                "refined": refined, "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            })
         except Exception as e:
             self._send_json({"ok": False, "error": str(e), "fallback": text}, 500)
         finally:
