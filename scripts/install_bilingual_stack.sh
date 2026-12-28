@@ -9,10 +9,10 @@ echo "==> [1/5] 安装编译与运行时依赖"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  g++ pkg-config libfcitx5core-dev libfcitx5utils-dev \
+  cmake make g++ pkg-config libfcitx5core-dev libfcitx5utils-dev \
   python3-gi python3-dbus python3-cairo \
-  gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-atspi-2.0 \
-  at-spi2-core xclip
+  gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-pango-1.0 gir1.2-atspi-2.0 \
+  at-spi2-core fcitx5-module-kimpanel xclip
 
 echo "==> [2/5] 编译并安装 fcitx5 原生中译英模块 libcageencommit.so"
 g++ -std=c++17 -O2 -Wall -Wextra -fPIC -shared \
@@ -118,11 +118,11 @@ dbus-send --session --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Prope
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user start claude-cage-fcitx5.service claude-cage-ime-panel.service claude-cage-translator.service claude-cage-collector.service >/dev/null 2>&1 || true
 
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 20); do
   if fcitx5-remote >/dev/null 2>&1; then
     break
   fi
-  sleep 0.35
+  sleep 0.15
 done
 
 cd "$HOME/workspace"

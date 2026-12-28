@@ -104,7 +104,7 @@ switch ($Action) {
         Sync-NodeAndStartProxy
 
         Write-Host "==> 正在核验出口 IP（确保为独享节点且未泄露）..." -ForegroundColor Cyan
-        & wsl.exe -d $DistroName -u claude -- bash -lc "curl -4 -sS --max-time 10 https://ipinfo.io/json"
+        & wsl.exe -d $DistroName -u claude -- bash -lc "curl -4 -fsSL --max-time 5 https://ipinfo.io/json || curl -4 -fsSL --max-time 4 https://1.1.1.1/cdn-cgi/trace"
         if ($LASTEXITCODE -ne 0) {
             Write-Host ""
             Write-Host "[拦截] 隧道未能连通外网（断网保护已生效，绝未暴露真机 IP）。请检查节点配置或网络后重试！" -ForegroundColor Yellow
@@ -112,14 +112,18 @@ switch ($Action) {
         }
 
         Write-Host ""
-        Write-Host "==> 校验通过！正在弹出官方 Claude Desktop 窗口（按 Ctrl+Space 可切中文拼音）..." -ForegroundColor Green
+        Write-Host "==> 校验通过！正在同步输入法偏好并弹出官方 Claude Desktop 窗口..." -ForegroundColor Green
+        $pyCmd = Get-Command python.exe -ErrorAction SilentlyContinue
+        $pyExe = if ($pyCmd) { $pyCmd.Source } else { "python.exe" }
+        & $pyExe -c "import sys; sys.path.insert(0, r'$PSScriptRoot'); import control_center as cc; ime, tr = cc.load_prefs(); cc.sync_all_prefs_to_wsl(ime, tr); print('READER_AUTO=' + ('1' if tr.get('reader_autostart', True) else '0'))" | Tee-Object -Variable prefOut | Out-Null
         Start-Process wsl.exe -ArgumentList "-d $DistroName -u claude -- /usr/local/bin/launch-claude-desktop" -WindowStyle Hidden
         $readerPy = Join-Path $PSScriptRoot "claude_reader_win.py"
-        if (Test-Path $readerPy) {
-            $pywCmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue; $pyw = if ($pywCmd) { $pywCmd.Source } else { "pythonw.exe" }
+        if ((Test-Path $readerPy) -and (($prefOut -join "`n") -notmatch "READER_AUTO=0")) {
+            $pywCmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
+            $pyw = if ($pywCmd) { $pywCmd.Source } else { "pythonw.exe" }
             Start-Process $pyw -ArgumentList "`"$readerPy`"" -WindowStyle Hidden
         }
-        Write-Host "已发出启动指令，请稍候 3~8 秒等待 Claude Desktop 窗口弹出。" -ForegroundColor Green
+        Write-Host "已发出启动指令，请稍候几秒等待 Claude Desktop 窗口弹出。" -ForegroundColor Green
     }
 
     "healthcheck" {
@@ -192,9 +196,15 @@ switch ($Action) {
         & wsl.exe -d $DistroName -u root -- bash /root/setup_inside_wsl.sh
         if ($LASTEXITCODE -ne 0) { throw "笼内初始化脚本执行失败！" }
 
-        Write-Host "==> 正在重启笼子以激活 systemd、主机名、机器码与全盘隔离..." -ForegroundColor Cyan
+        Write-Host "==> 正在重启笼子并部署暖风输入法 C++ 插件与无头伴读守护服务..." -ForegroundColor Cyan
         & wsl.exe --shutdown
         Start-Sleep -Seconds 2
-        Write-Host "[完成] 隔离笼子搭建完毕！请先双击 1_填写节点配置.bat，再双击 3_防泄露一键体检.bat 验证。" -ForegroundColor Green
+        $pyCmd = Get-Command python.exe -ErrorAction SilentlyContinue
+        $pyExe = if ($pyCmd) { $pyCmd.Source } else { "python.exe" }
+        $syncPy = Join-Path $PSScriptRoot "sync_cage_services.py"
+        if (Test-Path $syncPy) {
+            & $pyExe "$syncPy"
+        }
+        Write-Host "[完成] 隔离笼子搭建完毕！请先填写 config/node.json，再运行防泄露体检验证。" -ForegroundColor Green
     }
 }

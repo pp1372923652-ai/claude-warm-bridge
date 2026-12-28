@@ -46,6 +46,8 @@ class NodeAdapter(Protocol):
     @property
     def doc_uri(self) -> str: ...
     @property
+    def link_uri(self) -> str: ...
+    @property
     def text(self) -> str: ...
     def children(self) -> list["NodeAdapter"]: ...
 
@@ -223,6 +225,20 @@ def _collect_inline(node: NodeAdapter) -> str:
     if tag == "code":
         stripped = inner.strip()
         return f"`{stripped}`" if stripped else inner
+    if tag in ("del", "s"):
+        stripped = inner.strip()
+        if not stripped:
+            return inner
+        lead = inner[: len(inner) - len(inner.lstrip())]
+        trail = inner[len(inner.rstrip()) :]
+        return f"{lead}~~{stripped}~~{trail}"
+    if tag == "a" or role == "link":
+        stripped = inner.strip()
+        uri = (getattr(node, "link_uri", "") or node.attrs.get("href", "")).strip()
+        if stripped and uri.startswith(("http://", "https://")) and stripped != uri:
+            lead = inner[: len(inner) - len(inner.lstrip())]
+            trail = inner[len(inner.rstrip()) :]
+            return f"{lead}[{stripped}]({uri}){trail}"
     if tag == "br":
         return "\n"
     return inner
@@ -263,6 +279,10 @@ def extract_markdown_blocks(root: NodeAdapter) -> list[str]:
             if code:
                 lang = _find_code_lang(nd)
                 blocks.append(f"```{lang}\n{code}\n```")
+            return
+
+        if tag == "hr" or role == "separator":
+            blocks.append("---")
             return
 
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
@@ -711,6 +731,18 @@ class AtspiNode:
                 except Exception:
                     self._uri = ""
         return self._uri
+
+    @property
+    def link_uri(self) -> str:
+        try:
+            hl = self._acc.get_hyperlink()
+            if hl:
+                u = (hl.get_uri(0) or "").strip()
+                if u.startswith(("http://", "https://")):
+                    return u
+        except Exception:
+            pass
+        return ""
 
     @property
     def text(self) -> str:

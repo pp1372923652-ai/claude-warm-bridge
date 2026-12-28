@@ -685,11 +685,20 @@ class ReaderHub:
             return {"ok": False, "accepted": False, "reason": "empty msg_key"}
         self.mark_collector_ping()
 
+        # 手动划译（selection 等非自动流）预先过滤纯网址/纯代码/过短文本，杜绝伴读窗闪出空卡片再消失
+        if source != "auto":
+            skip, reason = should_skip_en2zh(seg or full_en)
+            if skip:
+                return {"ok": True, "accepted": False, "reason": reason}
+
         with self._lock:
             if source == "auto" and self._paused:
                 return {"ok": True, "accepted": False, "reason": "paused"}
-            if msg_key in self._done_keys:
+            if source == "auto" and msg_key in self._done_keys:
                 return {"ok": True, "accepted": False, "reason": "already_done"}
+            if source != "auto" and (msg_key in self._done_keys or (seq == 0 and msg_key in self._live_cards)):
+                self._seq += 1
+                msg_key = f"{msg_key}@{self._seq}"
             seen_seqs = self._accepted_seqs.setdefault(msg_key, set())
             if reset:
                 seen_seqs.clear()

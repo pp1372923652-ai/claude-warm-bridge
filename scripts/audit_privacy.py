@@ -16,7 +16,7 @@ import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 TEXT_EXTS = {".py", ".cpp", ".h", ".hpp", ".conf", ".txt", ".md", ".html", ".css", ".js", ".json", ".sh", ".ps1", ".yml", ".yaml", ".gitignore"}
-FORBIDDEN_FILES = {"node.json", ".reader_instance.json"}
+FORBIDDEN_FILES = {"node.json", ".reader_instance.json", ".cc_instance.json"}
 FORBIDDEN_DIRS = {"distro", "workspace", "downloads", ".ui-profile", ".reader-profile"}
 
 # 公共允许出现的标准文档/回环/虚拟网卡 IP 白名单

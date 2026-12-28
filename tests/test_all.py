@@ -36,6 +36,7 @@ class MockNode:
     name: str = ""
     attrs: dict[str, str] = field(default_factory=dict)
     doc_uri: str = ""
+    link_uri: str = ""
     text_val: str = ""
     kids: list["MockNode"] = field(default_factory=list)
 
@@ -394,6 +395,28 @@ class CollectorContractTests(unittest.TestCase):
         self.assertFalse(tr.should_skip_en2zh("No.")[0])
         self.assertFalse(tr.should_skip_en2zh("OK")[0])
 
+    def test_13_markdown_links_strikethrough_and_hr_extraction(self):
+        """验证超链接、删除线与水平分割线端到端高保真提取为 Markdown。"""
+        prose_kids = [
+            MockNode(
+                "paragraph",
+                attrs={"tag": "p"},
+                kids=[
+                    MockNode("static", name="Read "),
+                    MockNode("link", attrs={"tag": "a"}, link_uri="https://docs.anthropic.com/en/docs", kids=[MockNode("static", name="official docs")]),
+                    MockNode("static", name=" instead of "),
+                    MockNode("static", attrs={"tag": "del"}, kids=[MockNode("static", name="old guide")]),
+                    MockNode("static", name="."),
+                ],
+            ),
+            MockNode("separator", attrs={"tag": "hr"}),
+        ]
+        art = make_assistant_article(2, 2, prose_kids, completed=True)
+        snap = col.extract_latest_snapshot(make_claude_app("https://claude.ai/chat/link-1", "Docs", [art]))
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap.blocks[0], "Read [official docs](https://docs.anthropic.com/en/docs) instead of ~~old guide~~.")
+        self.assertEqual(snap.blocks[1], "---")
+
 
 class ReaderHubTests(unittest.TestCase):
     """覆盖翻译中心单源真理状态机：并发不互杀、幂等去重、SSE 事件广播、清空撤销。"""
@@ -479,6 +502,52 @@ class ReaderHubTests(unittest.TestCase):
             got = w.poll()
             self.assertEqual(got, [("result.docx", "result.docx")])
             self.assertEqual(w.poll(), [])  # 不重复提示
+
+    def test_selection_retranslate_same_text_and_skip_url_without_flash(self):
+        """验证手动 Ctrl+C 划译：复制纯网址零闪卡，且同一段英文多次划译或清空后再次划译均正常生效。"""
+        with tempfile.TemporaryDirectory() as td:
+            hist = pathlib.Path(td) / "history.json"
+            hub = tr.ReaderHub(lambda txt: iter([("prose", f"[译:{txt}]")]), history_file=hist, start_worker=True)
+            try:
+                q, _ = hub.subscribe()
+                # 1. 复制纯 URL：应在入口直接拒绝，绝不向 SSE 推流空卡片再 drop 闪屏
+                r_url = hub.ingest("clip#url1", 0, "https://claude.ai/login?code=123", "\n\n", "https://claude.ai/login?code=123", True, source="selection")
+                self.assertFalse(r_url["accepted"])
+                self.assertTrue(q.empty())
+
+                # 2. 同一段英文第 1 次划译 + 清空后同 key 第 2 次划译：均必须成功入库
+                r1 = hub.ingest("clip#same", 0, "Hello world again.", "\n\n", "Hello world again.", True, source="selection")
+                self.assertTrue(r1["accepted"])
+                hub._work_q.join()
+                self.assertEqual(len(hub.list_since(0)[0]), 1)
+
+                hub.clear()
+                r2 = hub.ingest("clip#same", 0, "Hello world again.", "\n\n", "Hello world again.", True, source="selection")
+                self.assertTrue(r2["accepted"])
+                hub._work_q.join()
+                items, _ = hub.list_since(0)
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["zh"], "[译:Hello world again.]")
+            finally:
+                hub.shutdown()
+
+    def test_multi_source_exit_ip_parser(self):
+        """验证多源出口 IPv4 解析器兼容 ipinfo JSON、Cloudflare trace 与 ipify 纯文本。"""
+        import control_center as cc
+        d1 = cc.parse_exit_ip_output('{"ip": "192.0.2.10", "city": "Los Angeles", "region": "California", "country": "US"}')
+        self.assertIsNotNone(d1)
+        self.assertEqual((d1["ip"], d1["city"]), ("192.0.2.10", "Los Angeles"))
+
+        d2 = cc.parse_exit_ip_output("fl=12f\nip=192.0.2.10\nts=1700000\nloc=US\ncolo=LAX\n")
+        self.assertIsNotNone(d2)
+        self.assertEqual((d2["ip"], d2["country"]), ("192.0.2.10", "US"))
+
+        d3 = cc.parse_exit_ip_output("192.0.2.10\n")
+        self.assertIsNotNone(d3)
+        self.assertEqual(d3["ip"], "192.0.2.10")
+
+        self.assertIsNone(cc.parse_exit_ip_output("<html>429 Too Many Requests</html>"))
+        self.assertIsNone(cc.parse_exit_ip_output(""))
 
 
 def run_live_verification() -> int:

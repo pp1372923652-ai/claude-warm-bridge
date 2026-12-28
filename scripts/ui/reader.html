@@ -31,6 +31,7 @@
     --text-body: 14.5px;
     --text-sm: 12.5px;
     --text-xs: 11.5px;
+    --text-code: 12.2px;
   }
   html[data-theme="claude-light"] {
     --bg: #FAF9F5;
@@ -244,10 +245,18 @@
     color: var(--fg-2); margin: 10px 0;
   }
   .md code.inl {
-    font-family: "Cascadia Code", "Consolas", monospace; font-size: 12.5px;
+    font-family: "Cascadia Code", "Consolas", monospace; font-size: var(--text-code);
     background: var(--surface); color: var(--accent);
     padding: 1px 6px; border-radius: 5px;
   }
+  .md a.md-link {
+    color: var(--accent); text-decoration: underline;
+    text-underline-offset: 3px; text-decoration-color: var(--accent-line);
+    cursor: pointer; word-break: break-all;
+  }
+  .md a.md-link:hover { text-decoration-color: var(--accent); }
+  .md del { color: var(--fg-3); text-decoration: line-through; }
+  .md hr.md-hr { border: none; border-top: 1px solid var(--line-strong); margin: 14px 0; }
   .md table {
     width: 100%; border-collapse: collapse; margin: 10px 0; font-size: var(--text-sm);
   }
@@ -270,7 +279,7 @@
   .code-pre {
     max-width: 100%; padding: 10px 12px; overflow-x: auto;
     font-family: "Cascadia Code", "Consolas", monospace;
-    font-size: 12.2px; line-height: 1.56; color: var(--fg); white-space: pre;
+    font-size: var(--text-code); line-height: 1.56; color: var(--fg); white-space: pre;
   }
 
   /* 轻盈悬停操作行（平时柔和退隐，不抢正文视觉） */
@@ -378,6 +387,11 @@
           <circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
       </button>
+      <button id="btnFont" class="icon-btn" title="调节阅读字号 (Ctrl + / - / 0)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19L9.5 5L15 19"/><path d="M6 14h7"/><path d="M16.5 19l2.5-7 2.5 7"/><path d="M17.3 16.8h3.4"/>
+        </svg>
+      </button>
       <button id="btnPause" class="icon-btn" title="暂停自动翻译">
         <svg id="pauseIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
           <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
@@ -448,6 +462,7 @@ const pauseIcon = $("pauseIcon");
 const btnClear = $("btnClear");
 const btnClearConfirm = $("btnClearConfirm");
 const btnSearch = $("btnSearch");
+const btnFont = $("btnFont");
 const searchWrap = $("searchWrap");
 const searchInput = $("searchInput");
 const btnSendFile = $("btnSendFile");
@@ -477,16 +492,28 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function formatBasicInline(escaped) {
+  let out = escaped.replace(/\*\*\*(.+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+  out = out.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a || b}</strong>`);
+  out = out.replace(/(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "<em>$1</em>");
+  out = out.replace(/~~(.+?)~~/g, "<del>$1</del>");
+  return out;
+}
+
 function renderInline(s) {
   const slots = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+  s = String(s).replace(/`([^`\n]+)`/g, (_, c) => {
     const i = slots.length;
     slots.push(`<code class="inl">${esc(c)}</code>`);
     return `\u0000C${i}\u0000`;
   });
-  s = esc(s);
-  s = s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a || b}</strong>`);
-  s = s.replace(/(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "<em>$1</em>");
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+    const i = slots.length;
+    const safeUrl = esc(url);
+    slots.push(`<a class="md-link" href="${safeUrl}" data-ext-url="${safeUrl}" title="在默认浏览器打开：${safeUrl}">${formatBasicInline(esc(label))}</a>`);
+    return `\u0000C${i}\u0000`;
+  });
+  s = formatBasicInline(esc(s));
   return s.replace(/\u0000C(\d+)\u0000/g, (_, i) => slots[Number(i)]);
 }
 
@@ -514,6 +541,10 @@ function renderMarkdown(md) {
       const ln = lines[i].trimEnd();
       if (!ln.trim()) { i++; continue; }
       let hm;
+      if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(ln)) {
+        html.push('<hr class="md-hr">');
+        i++; continue;
+      }
       if ((hm = ln.match(/^\s*(#{1,4})\s+(.+)$/))) {
         const lvl = hm[1].length;
         html.push(`<h${lvl}>${renderInline(hm[2])}</h${lvl}>`);
@@ -559,7 +590,7 @@ function renderMarkdown(md) {
         continue;
       }
       const para = [];
-      while (i < lines.length && lines[i].trim() && !/^\s*(#{1,4}\s+|>\s?|[-*•]\s+|\d+\.\s+|\|.+\|$)/.test(lines[i])) {
+      while (i < lines.length && lines[i].trim() && !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]) && !/^\s*(#{1,4}\s+|>\s?|[-*•]\s+|\d+\.\s+|\|.+\|$)/.test(lines[i])) {
         para.push(renderInline(lines[i].trimEnd()));
         i++;
       }
@@ -692,6 +723,12 @@ async function copyText(text, labelEl, origLabel) {
 }
 
 streamEl.addEventListener("click", (e) => {
+  const link = e.target.closest("a.md-link[data-ext-url]");
+  if (link) {
+    e.preventDefault();
+    api("/api/open-url", { method: "POST", body: JSON.stringify({ url: link.dataset.extUrl }) });
+    return;
+  }
   const btn = e.target.closest("button[data-copy]");
   if (!btn) return;
   copyText(decodeURIComponent(btn.dataset.copy), btn, "复制代码");
@@ -810,8 +847,39 @@ searchInput.addEventListener("input", () => {
   searchKw = searchInput.value.trim();
   for (const entry of cardMap.values()) entry.root.style.display = matchSearch(entry.item) ? "" : "none";
 });
+const FONT_PRESETS = [
+  { name: "紧凑", body: "13.5px", sm: "12px", xs: "11px", code: "11.5px" },
+  { name: "标准", body: "14.5px", sm: "12.5px", xs: "11.5px", code: "12.2px" },
+  { name: "舒适", body: "16px",   sm: "13.5px", xs: "12px",   code: "13.2px" },
+  { name: "大字", body: "17.5px", sm: "14.5px", xs: "12.5px", code: "14.2px" },
+];
+let fontIdx = (() => {
+  try {
+    const v = Number(localStorage.getItem("warm_reader_font_idx"));
+    return Number.isInteger(v) && v >= 0 && v < FONT_PRESETS.length ? v : 1;
+  } catch { return 1; }
+})();
+function applyFontPreset(idx, notify = false) {
+  fontIdx = Math.max(0, Math.min(FONT_PRESETS.length - 1, idx));
+  const p = FONT_PRESETS[fontIdx];
+  const root = document.documentElement.style;
+  root.setProperty("--text-body", p.body);
+  root.setProperty("--text-sm", p.sm);
+  root.setProperty("--text-xs", p.xs);
+  root.setProperty("--text-code", p.code);
+  try { localStorage.setItem("warm_reader_font_idx", String(fontIdx)); } catch {}
+  if (notify && toastKind !== "undo" && toastKind !== "upload" && toastKind !== "output") {
+    showToast("font", `阅读字号：${p.name} (${p.body})`, [], 1300);
+  }
+}
+applyFontPreset(fontIdx, false);
+btnFont.addEventListener("click", () => applyFontPreset((fontIdx + 1) % FONT_PRESETS.length, true));
+
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); toggleSearch(true); }
+  else if (e.ctrlKey && (e.key === "=" || e.key === "+")) { e.preventDefault(); applyFontPreset(fontIdx + 1, true); }
+  else if (e.ctrlKey && e.key === "-") { e.preventDefault(); applyFontPreset(fontIdx - 1, true); }
+  else if (e.ctrlKey && e.key === "0") { e.preventDefault(); applyFontPreset(1, true); }
   else if (e.key === "Escape" && searchWrap.classList.contains("open")) { toggleSearch(false); }
 });
 

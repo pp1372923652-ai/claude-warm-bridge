@@ -9,6 +9,7 @@
 import base64
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import os
 import pathlib
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -32,6 +34,7 @@ WORKSPACE_DIR = BASE_DIR / "workspace"
 RENDER_PY = SCRIPTS_DIR / "render_singbox.py"
 SETUP_IME_PY = SCRIPTS_DIR / "setup_claude_ime.py"
 READER_WIN_PY = SCRIPTS_DIR / "claude_reader_win.py"
+CC_STATE_FILE = SCRIPTS_DIR / ".cc_instance.json"
 WSLCONFIG_FILE = pathlib.Path.home() / ".wslconfig"
 
 TOKEN = secrets.token_urlsafe(24)
@@ -154,6 +157,25 @@ def sync_tr_to_wsl(tr: dict, notify: bool = True) -> bool:
     return rc == 0
 
 
+def sync_all_prefs_to_wsl(ime: dict, tr: dict) -> bool:
+    """单次跨 WSL 调用同时写入翻译偏好与输入法外观字号，减少启动期子进程往返开销。"""
+    tr_b64 = base64.b64encode((json.dumps(tr, indent=2, ensure_ascii=False) + "\n").encode("utf-8")).decode("ascii")
+    ui_conf = (
+        "Vertical Candidate List=False\nWheelForPaging=True\n"
+        f'Font="Noto Sans CJK SC {ime["font_size"]}"\nTheme={ime["theme"]}\n'
+        "DarkTheme=claude-dark\nUseDarkTheme=False\nPerScreenDPI=True\n"
+    )
+    ui_b64 = base64.b64encode(ui_conf.encode("utf-8")).decode("ascii")
+    sh = (
+        "mkdir -p /home/claude/.config/claude-cage /home/claude/.config/fcitx5/conf && "
+        f"printf '%s' '{tr_b64}' | base64 -d > /home/claude/.config/claude-cage/translate_prefs.json && "
+        f"printf '%s' '{ui_b64}' | base64 -d > /home/claude/.config/fcitx5/conf/classicui.conf && "
+        "chown -R claude:claude /home/claude/.config/claude-cage /home/claude/.config/fcitx5/conf"
+    )
+    rc, _, _ = run_wsl_b64("bash", sh, "root", 12)
+    return rc == 0
+
+
 def load_node() -> dict:
     return json.loads(NODE_FILE.read_text("utf-8-sig")) if NODE_FILE.exists() else {}
 
@@ -237,27 +259,89 @@ def mount_workspace() -> None:
         raise RuntimeError(f"挂载工作目录失败: {err.strip()}")
 
 
-def sync_node_and_proxy() -> None:
-    rc, _, err = run_wsl_b64("mkdir -p /etc/claude-cage && cat > /etc/claude-cage/node.json && chmod 600 /etc/claude-cage/node.json", NODE_FILE.read_text("utf-8-sig"), "root")
+def sync_node_and_proxy(force_restart: bool = False) -> None:
+    node_raw = NODE_FILE.read_text("utf-8-sig")
+    render_raw = RENDER_PY.read_text("utf-8").replace("\r\n", "\n")
+    node_sha = hashlib.sha256(node_raw.encode("utf-8")).hexdigest()
+
+    if not force_restart:
+        probe_sh = (
+            "CUR_SHA=$(sha256sum /etc/claude-cage/node.json 2>/dev/null | awk '{print $1}');"
+            "[ \"$CUR_SHA\" = \"" + node_sha + "\" ] && "
+            "[ -s /etc/sing-box/config.json ] && "
+            "systemctl is-active --quiet claude-cage-killswitch.service && "
+            "systemctl is-active --quiet claude-cage-proxy.service && "
+            "ip -4 addr show tun0 2>/dev/null | grep -q 'inet ' && echo READY"
+        )
+        rc_p, out_p, _ = run_wsl_b64("bash", probe_sh, "root", 6)
+        if rc_p == 0 and "READY" in out_p:
+            return
+
+    rc, _, err = run_wsl_b64("mkdir -p /etc/claude-cage && cat > /etc/claude-cage/node.json && chmod 600 /etc/claude-cage/node.json", node_raw, "root")
     if rc != 0:
         raise RuntimeError(f"同步节点配置失败: {err.strip()}")
-    rc, _, err = run_wsl_b64("cat > /usr/local/sbin/render_singbox.py && chmod 755 /usr/local/sbin/render_singbox.py", RENDER_PY.read_text("utf-8").replace("\r\n", "\n"), "root")
+    rc, _, err = run_wsl_b64("cat > /usr/local/sbin/render_singbox.py && chmod 755 /usr/local/sbin/render_singbox.py", render_raw, "root")
     if rc != 0:
         raise RuntimeError(f"同步配置脚本失败: {err.strip()}")
     rc, out, err = run_cmd(["wsl.exe", "-d", DISTRO, "-u", "root", "--", "python3", "/usr/local/sbin/render_singbox.py"], 20)
     if rc != 0:
         raise RuntimeError((out + "\n" + err).strip() or "节点配置校验未通过")
-    rc, _, err = run_cmd(["wsl.exe", "-d", DISTRO, "-u", "root", "--", "bash", "-lc", "systemctl start claude-cage-killswitch.service && systemctl restart claude-cage-proxy.service"], 20)
+    boot_sh = (
+        "systemctl start claude-cage-killswitch.service && "
+        "systemctl restart claude-cage-proxy.service && "
+        "for _ in $(seq 1 18); do "
+        "  if systemctl is-active --quiet claude-cage-proxy.service && ip -4 addr show tun0 2>/dev/null | grep -q 'inet '; then exit 0; fi; "
+        "  sleep 0.15; "
+        "done; "
+        "systemctl is-active --quiet claude-cage-proxy.service"
+    )
+    rc, _, err = run_wsl_b64("bash", boot_sh, "root", 20)
     if rc != 0:
         raise RuntimeError(f"加密隧道启动失败: {err.strip()}")
-    time.sleep(1.4)
+
+
+def parse_exit_ip_output(raw: str) -> dict | None:
+    """解析多源出口 IPv4 探测输出（兼容 ipinfo JSON、Cloudflare cdn-cgi/trace 与纯文本 IPv4）。"""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.startswith("{") and '"ip"' in s:
+        try:
+            d = json.loads(s)
+            ip = str(d.get("ip", "")).strip()
+            if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", ip):
+                return {
+                    "ip": ip,
+                    "city": str(d.get("city", "")),
+                    "region": str(d.get("region", "")),
+                    "country": str(d.get("country", "")),
+                    "org": str(d.get("org", "")),
+                    "timezone": str(d.get("timezone", "")),
+                }
+        except Exception:
+            pass
+    kv = dict(ln.split("=", 1) for ln in s.splitlines() if "=" in ln)
+    if ip := kv.get("ip", "").strip():
+        if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", ip):
+            loc = kv.get("loc", "").strip()
+            return {"ip": ip, "city": "", "region": loc, "country": loc, "org": kv.get("colo", ""), "timezone": ""}
+    if re.match(r"^\d{1,3}(?:\.\d{1,3}){3}$", s):
+        return {"ip": s, "city": "", "region": "", "country": "", "org": "", "timezone": ""}
+    return None
 
 
 def fetch_exit_ip() -> dict:
-    rc, out, err = run_cmd(["wsl.exe", "-d", DISTRO, "-u", "claude", "--", "bash", "-lc", "curl -4 -sS --max-time 10 https://ipinfo.io/json"], 15)
-    if rc != 0 or '"ip"' not in out:
+    probe_sh = (
+        "OUT=$(curl -4 -fsSL --connect-timeout 3 --max-time 4 https://ipinfo.io/json 2>/dev/null || true)\n"
+        "if printf '%s' \"$OUT\" | grep -q '\"ip\"'; then printf '%s' \"$OUT\"; exit 0; fi\n"
+        "OUT=$(curl -4 -fsSL --connect-timeout 2.5 --max-time 3.5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)\n"
+        "if printf '%s' \"$OUT\" | grep -q '^ip='; then printf '%s' \"$OUT\"; exit 0; fi\n"
+        "curl -4 -fsSL --connect-timeout 2.5 --max-time 3.5 https://api.ipify.org"
+    )
+    rc, out, err = run_wsl_b64("bash", probe_sh, "claude", 15)
+    d = parse_exit_ip_output(out) if rc == 0 else None
+    if not d:
         raise RuntimeError(f"隧道未能连通外网（断网保护已生效，未泄露真实 IP）: {err.strip()}")
-    d = json.loads(out)
     EXIT_IP.update({k: d.get(k, "") for k in EXIT_IP})
     return d
 
@@ -406,8 +490,15 @@ class ControlHandler(BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             return self._json({"ok": True})
+        if path == "/api/focus":
+            return self._json({"ok": bring_control_window_front()})
         if path == "/api/bye":
             self._json({"ok": True})
+            try:
+                if CC_STATE_FILE.exists():
+                    CC_STATE_FILE.unlink()
+            except OSError:
+                pass
             return threading.Timer(0.6, SHUTDOWN_EVENT.set).start()
         if path == "/api/open-workspace":
             WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
@@ -495,7 +586,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 NODE_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
                 synced = False
                 if get_wsl_mem()["running"] and node_ready(cfg):
-                    sync_node_and_proxy()
+                    sync_node_and_proxy(force_restart=True)
                     synced = True
                 return self._json({"ok": True, "ready": node_ready(cfg), "synced": synced})
             except Exception as e:
@@ -515,12 +606,11 @@ class ControlHandler(BaseHTTPRequestHandler):
             self._sse("step", {"id": "proxy", "state": "done", "detail": "加密隧道与断网保护已就绪"})
             self._sse("step", {"id": "ip", "state": "running", "detail": "核验纯 IPv4 出口归属地"})
             info = fetch_exit_ip()
-            self._sse("step", {"id": "ip", "state": "done", "detail": f"{info.get('ip')} · {info.get('city', '')}, {info.get('region', '')}"})
+            loc_tail = ", ".join(x for x in (info.get("city", ""), info.get("region", "")) if x)
+            self._sse("step", {"id": "ip", "state": "done", "detail": f"{info.get('ip')}{(' · ' + loc_tail) if loc_tail else ''}"})
             self._sse("step", {"id": "launch", "state": "running", "detail": "同步输入法/翻译配置并拉起 Claude 与伴读窗"})
             ime, tr = load_prefs()
-            sync_tr_to_wsl(tr, False)
-            run_wsl_b64("mkdir -p /home/claude/.config/fcitx5/conf && cat > /home/claude/.config/fcitx5/conf/classicui.conf && chown claude:claude /home/claude/.config/fcitx5/conf/classicui.conf",
-                        f'Vertical Candidate List=False\nWheelForPaging=True\nFont="Noto Sans CJK SC {ime["font_size"]}"\nTheme={ime["theme"]}\nDarkTheme=claude-dark\nUseDarkTheme=False\nPerScreenDPI=True\n', "root", 8)
+            sync_all_prefs_to_wsl(ime, tr)
             subprocess.Popen(["wsl.exe", "-d", DISTRO, "-u", "claude", "--", "/usr/local/bin/launch-claude-desktop"], creationflags=NO_WIN)
             if tr.get("reader_autostart", True):
                 threading.Timer(1.6, launch_win_reader).start()
@@ -591,11 +681,11 @@ class ControlHandler(BaseHTTPRequestHandler):
             self._sse("complete", {"ok": False, "error": str(e), "status": get_status()})
 
 
-def is_control_window_alive() -> bool:
+def find_control_window_hwnd() -> int:
     if os.name != "nt":
-        return True
+        return 0
     try:
-        u32, found = ctypes.windll.user32, [False]
+        u32, found = ctypes.windll.user32, [0]
         cb_t = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 
         def cb(hwnd, _):
@@ -605,21 +695,63 @@ def is_control_window_alive() -> bool:
             u32.GetClassNameW(hwnd, c, 64)
             u32.GetWindowTextW(hwnd, t, 128)
             if c.value == "Chrome_WidgetWin_1" and "Claude 隔离控制中心" in t.value:
-                found[0] = True
+                found[0] = int(hwnd)
                 return False
             return True
 
         u32.EnumWindows(cb_t(cb), 0)
         return found[0]
     except Exception:
-        return True
+        return 0
+
+
+def is_control_window_alive() -> bool:
+    return True if os.name != "nt" else (find_control_window_hwnd() != 0)
+
+
+def bring_control_window_front() -> bool:
+    hwnd = find_control_window_hwnd()
+    if not hwnd:
+        return False
+    u32 = ctypes.windll.user32
+    if u32.IsIconic(hwnd):
+        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    u32.SetForegroundWindow(hwnd)
+    return True
+
+
+def try_focus_existing_cc() -> bool:
+    """若已有控制中心实例在线，直接将其唤到前台并退出新进程（防后台多开互抢）。"""
+    if not CC_STATE_FILE.exists():
+        return False
+    try:
+        info = json.loads(CC_STATE_FILE.read_text("utf-8"))
+        port, tok = int(info["port"]), str(info["token"])
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/focus?token={tok}",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.2) as r:
+            return bool(json.loads(r.read().decode("utf-8")).get("ok"))
+    except Exception:
+        return False
 
 
 def main() -> None:
     no_browser = "--no-browser" in sys.argv
+    if not no_browser and try_focus_existing_cc():
+        return
     port_ov = next((int(a.split("=", 1)[1]) for a in sys.argv[1:] if a.startswith("--port=")), 0)
     server = ThreadingHTTPServer(("127.0.0.1", port_ov), ControlHandler)
-    url = f"http://127.0.0.1:{server.server_address[1]}/?token={TOKEN}"
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/?token={TOKEN}"
+    if not no_browser:
+        try:
+            CC_STATE_FILE.write_text(json.dumps({"port": port, "token": TOKEN, "pid": os.getpid()}), encoding="utf-8")
+        except OSError:
+            pass
     edge_launched = False
 
     if no_browser:
@@ -659,6 +791,13 @@ def main() -> None:
         server.serve_forever()
     finally:
         server.server_close()
+        try:
+            if CC_STATE_FILE.exists():
+                cur = json.loads(CC_STATE_FILE.read_text("utf-8"))
+                if int(cur.get("pid", 0)) == os.getpid():
+                    CC_STATE_FILE.unlink()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

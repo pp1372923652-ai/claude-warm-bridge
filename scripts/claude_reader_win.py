@@ -181,6 +181,7 @@ class Win32Bridge:
         self.last_theme = ""
         self.last_clip_seq = int(self.u32.GetClipboardSequenceNumber())
         self.last_clip_text = ""
+        self.last_clip_ts = 0.0
         self.ignore_clip_until = 0.0
 
     def _window_text(self, hwnd: int) -> str:
@@ -450,18 +451,25 @@ class Win32Bridge:
         self.last_clip_seq = seq
         fg = int(self.u32.GetForegroundWindow())
         if fg != claude_hwnd:
+            self.last_clip_text = ""
             return
         txt = self.read_clipboard_text().strip()
-        if len(txt) < 4 or txt == self.last_clip_text:
+        now = time.monotonic()
+        # 仅对 1.2 秒内 WSLg X11 剪贴板桥接的双重序号跳变防抖；用户隔一会再次复制同一段或清空后重复制均正常划译
+        if len(txt) < 2 or (txt == self.last_clip_text and (now - self.last_clip_ts) < 1.2):
             return
         self.last_clip_text = txt
+        self.last_clip_ts = now
+        if re.match(r"^\s*https?://\S+\s*$", txt):
+            return
         digest = hashlib.sha1(txt.encode("utf-8")).hexdigest()[:12]
+        unique_key = f"clip#{digest}#{int(time.time() * 1000)}"
         threading.Thread(
             target=lambda: wsl_json(
                 "/reader/ingest",
                 "POST",
                 {
-                    "msg_key": f"clip#{digest}",
+                    "msg_key": unique_key,
                     "seq": 0,
                     "seg": txt,
                     "sep": "\n\n",
@@ -908,6 +916,15 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
             if not p:
                 return self._json({"ok": False, "error": "文件不存在"}, 404)
             subprocess.Popen(["explorer.exe", f"/select,{p}"], creationflags=NO_WIN)
+            return self._json({"ok": True})
+        if path == "/api/open-url":
+            b = self._body()
+            url = str(b.get("url", "")).strip()
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc or any(ord(c) < 32 for c in url):
+                return self._json({"ok": False, "error": "仅支持打开 http/https 网页链接"}, 400)
+            import webbrowser
+            webbrowser.open(url)
             return self._json({"ok": True})
         if path == "/api/bye":
             self._json({"ok": True})

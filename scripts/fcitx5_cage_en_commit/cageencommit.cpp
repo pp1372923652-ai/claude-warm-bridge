@@ -189,9 +189,11 @@ bool extractJsonText(const std::string &json, std::string &out) {
 struct DraftState : public InputContextProperty {
     std::string draft;
     size_t cursor = 0;
-    bool englishWordMode = false; // 仅手敲大写字母开启；选词/空格/移光标/标点自动退出
+    bool englishWordMode = false; // 手敲大写字母开启；选词/空格/移光标/标点自动退出
+    bool codeSpanMode = false;    // 敲反引号 ` 开启代码词直输，再敲 ` 闭合恢复中文
     bool translating = false;
     uint64_t gen = 0;
+    std::vector<Key> pendingKeys; // 翻译等待期间的按键缓冲，译文上屏后自动无缝回放
 
     void insert(const std::string &t) {
         cursor = std::min(cursor, draft.size());
@@ -204,6 +206,17 @@ struct DraftState : public InputContextProperty {
         ++cursor;
     }
 };
+
+bool isPanelActive(const InputPanel &panel) {
+    if (!panel.preedit().empty() || !panel.clientPreedit().empty()) return true;
+    if (panel.candidateList() && !panel.candidateList()->empty()) return true;
+    // 兼容 fcitx5-pinyin 的 v / ; 快速英文模式（QuickPhrase 使用 auxUp 显示当前串，不以 ⟪ 开头）
+    if (!panel.auxUp().empty()) {
+        const std::string aux = panel.auxUp().toString();
+        if (aux.rfind("\xE2\x9F\xAA", 0) != 0) return true;
+    }
+    return false;
+}
 
 class CageEnCommitModule final : public AddonInstance {
 public:
@@ -224,15 +237,16 @@ public:
             auto *st = ic->propertyFor(&factory_);
             if (!st) return;
             const bool wasEmpty = st->draft.empty();
-            if (st->translating) { st->translating = false; ++st->gen; }
+            if (st->translating) { st->translating = false; st->pendingKeys.clear(); ++st->gen; }
             st->insert(orig);
             st->englishWordMode = false;
+            st->codeSpanMode = false;
             orig.clear();
             if (wasEmpty) maybeWarmupAsync();
             refreshPanel(ic, st);
         });
 
-        // 2. PreInputMethod：空草稿数字/大写起手 + 编辑导航 + 混输 + Enter 译美式(纯ASCII原样直出) / Shift+Enter 发中文
+        // 2. PreInputMethod：空草稿数字/大写/反引号起手 + 编辑导航 + 混输 + Enter 译美式(纯ASCII原样直出) / Shift+Enter 发中文
         handlers_.emplace_back(instance_->watchEvent(
             EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod, [this](Event &ev) {
                 auto &ke = static_cast<KeyEvent &>(ev);
@@ -250,8 +264,16 @@ public:
                     reloadPrefs();
                     if (!enabled_ || hasMod || instance_->inputMethod(ic) != "pinyin") return;
                     const auto &panel = ic->inputPanel();
-                    if (!panel.preedit().empty() || (panel.candidateList() && !panel.candidateList()->empty())) return;
+                    if (isPanelActive(panel)) return;
                     const char ch = symToAscii(sym);
+                    if (ch == '`') {
+                        ke.filterAndAccept();
+                        st->insertChar('`');
+                        st->codeSpanMode = true;
+                        st->englishWordMode = false;
+                        maybeWarmupAsync();
+                        return refreshPanel(ic, st);
+                    }
                     if (!shift && ch >= '0' && ch <= '9') {
                         ke.filterAndAccept();
                         st->insertChar(ch);
@@ -272,13 +294,20 @@ public:
 
                 if (st->translating) {
                     if (!hasMod) {
-                        if (sym == FcitxKey_Escape) { st->translating = false; ++st->gen; refreshPanel(ic, st); }
+                        if (sym == FcitxKey_Escape) {
+                            st->translating = false;
+                            st->pendingKeys.clear();
+                            ++st->gen;
+                            refreshPanel(ic, st);
+                        } else if (st->pendingKeys.size() < 48) {
+                            st->pendingKeys.push_back(key);
+                        }
                         ke.filterAndAccept();
                     }
                     return;
                 }
                 const auto &panel = ic->inputPanel();
-                if (hasMod || !panel.preedit().empty() || (panel.candidateList() && !panel.candidateList()->empty())) return;
+                if (hasMod || isPanelActive(panel)) return;
 
                 if (!shift && (sym == FcitxKey_Left || sym == FcitxKey_Right || sym == FcitxKey_Home || sym == FcitxKey_End)) {
                     ke.filterAndAccept();
@@ -286,18 +315,22 @@ public:
                     else if (sym == FcitxKey_Right) st->cursor = nextUtf8(st->draft, st->cursor);
                     else st->cursor = (sym == FcitxKey_Home) ? 0 : st->draft.size();
                     st->englishWordMode = false;
+                    st->codeSpanMode = false;
                     return refreshPanel(ic, st);
                 }
                 if (!shift && (sym == FcitxKey_BackSpace || sym == FcitxKey_Delete)) {
                     ke.filterAndAccept();
                     if (sym == FcitxKey_BackSpace && st->cursor > 0) {
                         size_t p = prevUtf8(st->draft, st->cursor);
+                        if (st->draft[p] == '`') st->codeSpanMode = !st->codeSpanMode;
                         st->draft.erase(p, st->cursor - p);
                         st->cursor = p;
                     } else if (sym == FcitxKey_Delete && st->cursor < st->draft.size()) {
+                        if (st->draft[st->cursor] == '`') st->codeSpanMode = !st->codeSpanMode;
                         st->draft.erase(st->cursor, nextUtf8(st->draft, st->cursor) - st->cursor);
                     }
                     if (!isContinuingEnglish(st->draft, st->cursor)) st->englishWordMode = false;
+                    if (st->draft.empty()) st->codeSpanMode = false;
                     return refreshPanel(ic, st);
                 }
                 if (sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) {
@@ -320,6 +353,18 @@ public:
                 }
 
                 const char ch = symToAscii(sym);
+                if (ch == '`') {
+                    ke.filterAndAccept();
+                    st->insertChar('`');
+                    st->codeSpanMode = !st->codeSpanMode;
+                    st->englishWordMode = false;
+                    return refreshPanel(ic, st);
+                }
+                if (st->codeSpanMode && ch >= 0x20 && ch <= 0x7E) {
+                    ke.filterAndAccept();
+                    st->insertChar(ch);
+                    return refreshPanel(ic, st);
+                }
                 if (ch >= '0' && ch <= '9') {
                     ke.filterAndAccept(); st->insertChar(ch); return refreshPanel(ic, st);
                 }
@@ -341,20 +386,22 @@ public:
                 auto *st = ic ? ic->propertyFor(&factory_) : nullptr;
                 if (!st || st->draft.empty() || st->translating || instance_->inputMethod(ic) != "pinyin") return;
                 const auto &panel = ic->inputPanel();
-                if (!panel.preedit().empty() || (panel.candidateList() && !panel.candidateList()->empty())) return;
+                if (isPanelActive(panel)) return;
                 if (ke.key().states().testAny(KeyStates{KeyState::Ctrl, KeyState::Alt, KeyState::Super})) return;
                 if (const char ch = symToAscii(ke.key().sym()); ch != '\0') {
                     ke.filterAndAccept(); st->insertChar(ch); st->englishWordMode = false; refreshPanel(ic, st);
                 }
             }));
 
-        // 4. 防止 pinyin reset() 擦掉草稿栏
+        // 4. 防止 pinyin reset() 擦掉草稿栏（若正在用 v / ; 快速英文模式则不覆盖其提示）
         auto keepAux = [this](Event &ev) {
             auto *ic = static_cast<InputContextEvent &>(ev).inputContext();
             if (!ic || instance_->inputMethod(ic) != "pinyin") return;
             if ((ev.type() == EventType::InputContextUpdateUI && static_cast<InputContextUpdateUIEvent &>(ev).component() != UserInterfaceComponent::InputPanel) ||
                 (ev.type() == EventType::InputContextFlushUI && static_cast<InputContextFlushUIEvent &>(ev).component() != UserInterfaceComponent::InputPanel)) return;
             if (auto *st = ic->propertyFor(&factory_); st && (st->translating || !st->draft.empty())) {
+                const auto &curAux = ic->inputPanel().auxUp();
+                if (!curAux.empty() && curAux.toString().rfind("\xE2\x9F\xAA", 0) != 0) return;
                 ic->inputPanel().setAuxUp(Text(auxString(st)));
             }
         };
@@ -369,7 +416,7 @@ public:
                 if (auto *st = ic->propertyFor(&factory_); st && (!st->draft.empty() || st->translating)) clearDraft(ic, st);
             }));
 
-        FCITX_INFO() << "Claude Cage EN Commit addon v4 loaded (warmup+clean). enabled=" << enabled_;
+        FCITX_INFO() << "Claude Cage EN Commit addon v5 loaded (buffer+codespan). enabled=" << enabled_;
     }
 
     ~CageEnCommitModule() override { dispatcher_.detach(); }
@@ -414,7 +461,13 @@ private:
     }
 
     void clearDraft(InputContext *ic, DraftState *st) {
-        st->draft.clear(); st->cursor = 0; st->englishWordMode = false; st->translating = false; ++st->gen;
+        st->draft.clear();
+        st->cursor = 0;
+        st->englishWordMode = false;
+        st->codeSpanMode = false;
+        st->translating = false;
+        st->pendingKeys.clear();
+        ++st->gen;
         refreshPanel(ic, st);
     }
 
@@ -427,6 +480,7 @@ private:
 
     void triggerTranslate(InputContext *ic, DraftState *st) {
         st->translating = true;
+        st->pendingKeys.clear();
         const uint64_t gen = ++st->gen;
         const std::string src = st->draft;
         refreshPanel(ic, st);
@@ -441,8 +495,13 @@ private:
                 auto *target = icRef.get();
                 auto *cur = target ? target->propertyFor(&factory_) : nullptr;
                 if (!cur || cur->gen != gen || !cur->translating) return;
+                std::vector<Key> replay = std::move(cur->pendingKeys);
                 clearDraft(target, cur);
                 commitBypass(target, out);
+                for (const auto &k : replay) {
+                    KeyEvent rev(target, k, false);
+                    target->keyEvent(rev);
+                }
             });
         }).detach();
     }

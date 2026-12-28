@@ -53,25 +53,19 @@ def main() -> None:
         alert("尚未填写独享节点配置，请先打开「Claude 隔离控制中心」完成配置后再启动。")
         return
 
-    # 3. 静默走完标准防泄露启动流
+    # 3. 静默走完标准防泄露启动流（配置未变且隧道已通时免重启秒过）
     try:
         cc.mount_workspace()
-        cc.sync_node_and_proxy()
+        cc.sync_node_and_proxy(force_restart=False)
         cc.fetch_exit_ip()
         ime, tr = cc.load_prefs()
-        cc.sync_tr_to_wsl(tr, False)
-        cc.run_wsl_b64(
-            "mkdir -p /home/claude/.config/fcitx5/conf && cat > /home/claude/.config/fcitx5/conf/classicui.conf && chown claude:claude /home/claude/.config/fcitx5/conf/classicui.conf",
-            f'Vertical Candidate List=False\nWheelForPaging=True\nFont="Noto Sans CJK SC {ime["font_size"]}"\nTheme={ime["theme"]}\nDarkTheme=claude-dark\nUseDarkTheme=False\nPerScreenDPI=True\n',
-            "root",
-            8,
-        )
+        cc.sync_all_prefs_to_wsl(ime, tr)
         subprocess.Popen(
             ["wsl.exe", "-d", cc.DISTRO, "-u", "claude", "--", "/usr/local/bin/launch-claude-desktop"],
             creationflags=NO_WIN,
         )
         if tr.get("reader_autostart", True):
-            time.sleep(1.5)
+            time.sleep(1.0)
             cc.launch_win_reader()
     except Exception as e:
         alert(f"未能启动 Claude 隔离版（断网保护已生效，未泄露真实 IP）：\n\n{e}")

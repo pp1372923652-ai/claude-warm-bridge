@@ -75,11 +75,17 @@ echo "==> [4/7] 安装基础依赖、语言包、中文字体与极简中文输�
 apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates curl gnupg locales tzdata iptables iproute2 dnsutils \
-  python3 git unzip xclip wl-clipboard zenity dbus-x11 \
+  python3 python3-gi python3-dbus python3-cairo \
+  gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-pango-1.0 gir1.2-atspi-2.0 at-spi2-core \
+  git unzip xclip wl-clipboard zenity dbus-x11 \
   fonts-noto-cjk fonts-noto-color-emoji \
-  fcitx5 fcitx5-pinyin fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 \
+  fcitx5 fcitx5-pinyin fcitx5-module-kimpanel \
+  fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 \
+  cmake make g++ pkg-config libfcitx5core-dev libfcitx5utils-dev \
   libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
   libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64
+
+systemctl disable --now unattended-upgrades.service snapd.service snapd.socket >/dev/null 2>&1 || true
 
 ln -snf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
 echo "${TIMEZONE}" > /etc/timezone
@@ -359,7 +365,7 @@ WantedBy=default.target
 EOF
 ln -sf /etc/systemd/user/claude-cage-fcitx5.service /etc/systemd/user/default.target.wants/claude-cage-fcitx5.service
 
-# 笼内一键拉起 Claude Desktop 包装脚本
+# 笼内一键拉起 Claude Desktop 包装脚本（同步拉起输入法、零残影候选窗、离线翻译中心与无头采集器）
 cat > /usr/local/bin/launch-claude-desktop <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -367,19 +373,32 @@ source "$HOME/.cage_env"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
 export DISPLAY="${DISPLAY:-:0}"
+export ACCESSIBILITY_ENABLED=1
+
+dbus-send --session --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:IsEnabled variant:boolean:true >/dev/null 2>&1 || true
+dbus-send --session --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set string:org.a11y.Status string:ScreenReaderEnabled variant:boolean:true >/dev/null 2>&1 || true
 
 systemctl --user daemon-reload >/dev/null 2>&1 || true
-systemctl --user start claude-cage-fcitx5.service >/dev/null 2>&1 || true
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+systemctl --user start claude-cage-fcitx5.service claude-cage-ime-panel.service claude-cage-translator.service claude-cage-collector.service >/dev/null 2>&1 || true
+for _ in $(seq 1 20); do
   if fcitx5-remote >/dev/null 2>&1; then
     break
   fi
-  sleep 0.35
+  sleep 0.15
 done
 
 cd "$HOME/workspace"
-# 明确走 X11 与 fcitx5 GTK3/XIM 对接，同时保持 --lang=en-US 防风控
-exec claude-desktop --ozone-platform=x11 "$@"
+set +e
+claude-desktop --ozone-platform=x11 --force-renderer-accessibility "$@"
+RC=$?
+set -e
+
+sleep 0.4
+if ! pgrep -u "$(id -u)" -x 'claude-desktop' >/dev/null 2>&1; then
+  systemctl --user stop claude-cage-collector.service >/dev/null 2>&1 || true
+  curl -sS --max-time 3 -X POST http://127.0.0.1:18765/unload >/dev/null 2>&1 || true
+fi
+exit $RC
 EOF
 chmod +x /usr/local/bin/launch-claude-desktop
 

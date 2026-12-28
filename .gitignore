@@ -9,6 +9,7 @@ downloads/
 scripts/.ui-profile/
 scripts/.reader-profile/
 scripts/.reader_instance.json
+scripts/.cc_instance.json
 
 # Large binaries & model weights
 *.vhdx
