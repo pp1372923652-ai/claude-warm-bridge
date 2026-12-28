@@ -1,8 +1,22 @@
+<div align="center">
+
 # Claude Warm Bridge
 
 **Windows 11 + WSL 2 轻量隔离桌面与 100% 纯离线中英双语伴读工作台**
 
-在 Windows 上通过 WSL 2 独立沙盒安全运行官方原版 Linux **Claude Desktop（Chat + Claude Code）**，同时在不修改客户端任何一行代码的前提下，提供原生级中文输入转美式英语、毫秒级离线实时同声伴读、DWM 精密贴边与跨系统安全拖放体验。
+**简体中文** · [English](README_EN.md) · [Releases](https://github.com/pp1372923652-ai/claude-warm-bridge/releases)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-D97757.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%2B%20WSL%202-2B8258.svg)](#环境要求)
+[![Offline](https://img.shields.io/badge/Translation-100%25%20离线零API费-4A6FA5.svg)](#核心特性)
+[![Zero Patch](https://img.shields.io/badge/Claude%20Desktop-零魔改官方原版-1F1E1D.svg)](#免责声明与安全说明)
+
+</div>
+
+在 Windows 上通过 WSL 2 独立沙盒安全运行官方原版 Linux **Claude Desktop（Chat + Claude Code）**，在不修改客户端任何一行代码、不花一分钱翻译 API 费用的前提下，实现：
+- **打中文攒句 → 回车 0.1 秒变地道美式英语直接上屏**（原生 C++ 输入法插件 + 零残影暖风候选窗）
+- **右侧原生贴边实时中文同声伴读**（自动跟随 Claude 深浅色、支持链接/代码渲染、4 档字号调节与单段划译）
+- **沙盒全盘隔离 + 最大 2 GB 跨系统安全拖放**（C/D/E 盘不可见，拖文件松手回 Claude 按 `Ctrl+V` 直接发附件或路径）
 
 ---
 

@@ -1,0 +1,140 @@
+<div align="center">
+
+# Claude Warm Bridge
+
+**A Lightweight, 100% Offline Bilingual Sidecar & Sandboxed WSL 2 Workspace for Official Claude Desktop (Windows 11)**
+
+[简体中文](README.md) · **English** · [Releases](https://github.com/pp1372923652-ai/claude-warm-bridge/releases)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-D97757.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%2B%20WSL%202-2B8258.svg)](#requirements)
+[![Offline](https://img.shields.io/badge/Translation-100%25%20Offline-4A6FA5.svg)](#key-features)
+[![Zero Patch](https://img.shields.io/badge/Claude%20Desktop-Zero%20Client%20Patching-1F1E1D.svg)](#disclaimer--security)
+
+Run the **official, unmodified Linux Claude Desktop (Chat + Claude Code)** inside an isolated WSL 2 sandbox on Windows 11 — with native **"Type Chinese → Press Enter for Idiomatic American English"** input, real-time side-by-side offline translation, native Win32 DWM window snapping, and drag-and-drop file bridging up to 2 GB.
+
+</div>
+
+---
+
+## Why Claude Warm Bridge?
+
+| Pain Point | How Claude Warm Bridge Solves It |
+| :--- | :--- |
+| **Wanting full disk isolation** while using Claude Desktop / Claude Code | Runs in an isolated Ubuntu 24.04 WSL 2 cage (`automount=false`, `interop=false`) where only a dedicated `workspace/` folder is visible — your `C:/D:/E:` drives stay completely invisible. |
+| **Thinking in Chinese, prompting in natural English** without copy-pasting | Custom C++ `fcitx5` module (`libcageencommit.so`) buffers Chinese selections and translates them locally in **~60–120 ms** on `Enter` (pure numbers/ASCII pass through at 0 ms; `Shift+Enter` sends raw Chinese). |
+| **Reading long English replies smoothly** without API fees or client hacks | 100% offline local translation (`llama.cpp` + `Hy-MT3-1.8B`) paired with a headless read-only W3C ARIA collector and a native Windows 11 DWM-snapped companion reader. |
+| **WSLg does not support dragging Windows files into Linux GUI windows** | Drag any image, PDF, code file, or `.mp4` video (up to 2 GB) onto the companion reader → auto-stages into X11 clipboard (`image/png` + `text/uri-list` for Chat, or safe cage path for Claude Code) → press `Ctrl+V` in Claude. |
+
+---
+
+## Visual Preview (Auto-Syncs with Claude Dark / Light Mode)
+
+| Dark Mode (Warm Charcoal Editorial) | Light Mode (Warm Paper Editorial) |
+| :---: | :---: |
+| ![Reader Dark](docs/images/reader-dark.png) | ![Reader Light](docs/images/reader-light.png) |
+
+---
+
+## Key Features
+
+1. **Native C++ Input Method: "Compose in Chinese → Enter for Idiomatic English"**
+   - Built as a native `fcitx5` C++ addon (`libcageencommit.so`) with a zero-ghosting GTK3/Cairo candidate popup engineered to bypass WSLg popup artifact bugs.
+   - Supports cursor navigation inside the draft bar, digit/uppercase triggers, **backtick `` `code/filename` `` passthrough**, and `v`-prefixed quick English insertion.
+   - **Zero dropped keystrokes during cold-start**: keys typed while the model is warming up or translating are buffered and seamlessly replayed right after commit.
+2. **100% Offline Local Bidirectional Translation (GPU / CPU Dual Mode)**
+   - Powered by `llama.cpp` + `Hy-MT3-1.8B-Q4_K_M` (~3 GB VRAM hot on an 8 GB RTX GPU, or pure CPU fallback).
+   - **Dual-slot isolated KV cache** (Slot 0 for ZH→EN, Slot 1 for EN→ZH — never evicting each other) + HTTP Keep-Alive pooling + automatic VRAM unload after 5 min idle or when Claude exits.
+3. **Deterministic Headless Collector + Native Windows 11 Snapped Reader**
+   - **Zero client modification, zero MITM HTTPS decryption, zero remote debugging ports**: reads only standard Linux W3C WAI-ARIA accessibility semantics (`URI + feed + posinset + prose + HTML tags`) in a single-threaded headless daemon (~17 MB RAM) guarded by `systemd WatchdogSec=12s`.
+   - **Native Win32 DWM magnetic docking**: compensates for Windows 11 invisible shadow frames, links Z-order elevation with Claude without stealing focus, syncs Win11 titlebar color & dark/light theme, renders Markdown links/strikethrough/rules/code blocks, provides **4 persistent font-size presets (`Aa` or `Ctrl + / - / 0`)**, supports repeated `Ctrl+C` selection translation exclusively inside Claude (blocking all other Windows apps' clipboards), full-text search (`Ctrl+F`), and undoable clear.
+4. **Chat + Claude Code Safe Drag-and-Drop & Output Watcher**
+   - Streams files up to **2 GB** into `workspace/uploads/` (auto-cleaned after 7 days), staging attachments for Chat or Linux paths for Claude Code, and watches `workspace/` for newly generated artifacts with one-click **Open / Reveal in Explorer**.
+5. **Zero-Resident Control Center & Fast Zero-Console Launcher**
+   - Single-instance Control Center (dual-layer memory monitor, 6-point isolation health check, live IME preview, safe official apt upgrades) and zero-console `quick_start.py` with fast-path tunnel reuse and multi-source IPv4 verification (`ipinfo.io` / `1.1.1.1` / `ipify`). Closing the window leaves **0 resident background processes**.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph WSL["WSL 2 Isolated Cage (Ubuntu 24.04 · IPv4 Only · Full Disk Isolation)"]
+        CD["Official Claude Desktop<br/>(Unmodified · Read-Only W3C ARIA)"]
+        IME["fcitx5 + libcageencommit.so<br/>+ Zero-Ghost Warm Candidate Panel"]
+        COL["cage-a11y-collector<br/>(Headless Single-Thread · systemd Watchdog)"]
+        HUB["claude-cage-translator (127.0.0.1:18765)<br/>Hy-MT3-1.8B Dual-Slot + Ordered SSE Hub"]
+        CLIP["cage-clipboard-stage<br/>(X11 Attachment / Safe Path Stager)"]
+        CD -- "W3C ARIA (URI/posinset/prose)" --> COL
+        COL -- "POST /reader/ingest" --> HUB
+        IME -- "POST /translate (Slot 0)" --> HUB
+        HUB -- "POST /clipboard/stage-files" --> CLIP
+        CLIP -- "Ctrl+V" --> CD
+    end
+
+    subgraph WIN["Windows 11 Host (Zero Resident)"]
+        RDR["claude_reader_win.py + reader.html<br/>Native DWM Snap + 2GB Drag-and-Drop + Output Watcher"]
+        CTL["control_center.py / quick_start.py<br/>Single-Instance Control Center & Fast Launcher"]
+    end
+
+    HUB -- "GET /reader/stream (SSE)" --> RDR
+    RDR -- "POST /api/upload -> workspace/uploads" --> CLIP
+```
+
+---
+
+## Requirements
+
+- **Host**: Windows 11 (with WSL 2 + WSLg enabled), Python 3.10+, Microsoft Edge (pre-installed on Windows)
+- **Optional GPU Acceleration**: NVIDIA GPU via native WSL 2 `/dev/dxg` passthrough (~3 GB VRAM when active; CPU mode also supported)
+- **Guest Distro**: Ubuntu 24.04 LTS imported as an isolated WSL 2 instance (`claude-cage`)
+
+---
+
+## Quick Start
+
+### 1. Prepare Local Configs
+```powershell
+Copy-Item config/node.example.json config/node.json
+Copy-Item config/ime_prefs.example.json config/ime_prefs.json
+```
+Fill in your own network node parameters in `config/node.json` (`config/node.json` is strictly git-ignored).
+
+### 2. Provision the WSL 2 Cage & Bilingual Stack
+1. Import Ubuntu 24.04 WSL rootfs as `claude-cage` (see `scripts/cage_ops.ps1 -Action install-distro`) and run `scripts/setup_inside_wsl.sh` inside the distro.
+2. Deploy the C++ IME module and headless services via `python scripts/sync_cage_services.py` from Windows (or `sudo bash scripts/install_bilingual_stack.sh` inside WSL).
+3. Download the official `llama.cpp` Linux release binary and `tencent/Hy-MT3-1.8B-GGUF` (`Hy-MT3-1.8B-Q4_K_M.gguf`), placing them into `/opt/claude-cage/llama/` and `/opt/claude-cage/models/`.
+
+### 3. Launch
+- **Control Center**: `pythonw scripts/control_center.py`
+- **One-Click Fast Launch (Claude + Companion Reader)**: `pythonw scripts/quick_start.py`
+- **Companion Reader Standalone**: `pythonw scripts/claude_reader_win.py`
+
+---
+
+## Automated Regression Tests
+
+Includes **19 offline contract tests** (~1 second, zero side effects) covering Electron shell filtering, async title renaming, `/new → /chat/<uuid>` transitions, virtualized list scrolling, Markdown links/strikethrough/hr/code fidelity, thinking-spinner suppression, repeated `Ctrl+C` selection translation without URL flash, multi-source exit IP parsing, filename sanitization, and workspace output detection:
+
+```powershell
+# Run all 19 offline unit & contract tests
+python tests/test_all.py
+
+# Run live end-to-end verification against an active cage
+python tests/test_all.py --live
+
+# Run zero-privacy-leak audit before publishing changes
+python scripts/audit_privacy.py
+```
+
+---
+
+## Disclaimer & Security
+
+- This repository contains **no** proxy nodes, credentials, third-party installers, or model weights.
+- This project **never modifies** any official client binaries or resources, performs **no** TLS MITM interception, and opens **no** remote debugging ports; all translation and companion features run **100% locally offline**.
+- Please use this software in compliance with local laws and applicable terms of service.
+
+## License
+
+[MIT License](LICENSE)
