@@ -1,0 +1,14 @@
+{
+  "theme": "auto",
+  "font_size": "10.5",
+  "hotkey": "Control+space",
+  "v2_font": true,
+  "translate": {
+    "en_commit_enabled": true,
+    "en_style": "natural",
+    "device_mode": "gpu",
+    "idle_unload_sec": 300,
+    "reader_autostart": true,
+    "reader_auto_translate": true
+  }
+}

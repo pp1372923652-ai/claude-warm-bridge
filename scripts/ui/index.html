@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="__INIT_THEME__">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Claude 隔离控制中心</title>
+  <style>
+    :root {
+      --bg:#FAF9F5; --surf:#FFF; --sub:#F3F0E8; --hov:#ECE7DC; --bd:#E5E0D5; --bds:#D6CFC1;
+      --fg:#1F1E1D; --fg2:#6E675E; --fg3:#9B948A;
+      --acc:#D97757; --acch:#C86443; --accs:rgba(217,119,87,.13);
+      --ok:#2B8258; --oks:rgba(43,130,88,.12); --dng:#C54B3C; --dngh:#B13D2F; --dngs:rgba(197,75,60,.11);
+      --sh-card:0 1px 2px rgba(31,30,29,.04),0 8px 22px -10px rgba(31,30,29,.08);
+      --sh-pill:0 1px 3px rgba(31,30,29,.10);
+      --ease:cubic-bezier(.22,1,.36,1); --spring:cubic-bezier(.32,1.32,.56,1);
+    }
+    html[data-theme="dark"] {
+      --bg:#1B1A18; --surf:#252421; --sub:#2F2D29; --hov:#383530; --bd:#3B3832; --bds:#4D4942;
+      --fg:#EFECE6; --fg2:#A39C92; --fg3:#78726A;
+      --acc:#DF7D5D; --acch:#EA8D6E; --accs:rgba(223,125,93,.16);
+      --ok:#3EA674; --oks:rgba(62,166,116,.15); --dng:#DE6152; --dngh:#EB7162; --dngs:rgba(222,97,82,.15);
+      --sh-card:0 1px 2px rgba(0,0,0,.28),0 12px 26px -10px rgba(0,0,0,.46);
+      --sh-pill:0 2px 6px rgba(0,0,0,.36);
+    }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    ::-webkit-scrollbar { width:6px; } ::-webkit-scrollbar-thumb { background:var(--bds); border-radius:99px; }
+    body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 "Microsoft YaHei UI","Segoe UI",system-ui,sans-serif; user-select:none; overflow-x:hidden; transition:background .25s var(--ease),color .25s var(--ease); }
+    .app { max-width:468px; margin:0 auto; padding:14px 16px 18px; display:flex; flex-direction:column; gap:10px; }
+    .header { display:flex; align-items:center; justify-content:space-between; padding:0 2px 2px; }
+    .brand { display:flex; align-items:center; gap:9px; }
+    .brand-icon { width:28px; height:28px; border-radius:8px; background:linear-gradient(155deg,#E28060,#CD6746); display:grid; place-items:center; box-shadow:0 3px 9px -2px rgba(217,119,87,.45); }
+    .brand-title { font-size:15.5px; font-weight:600; letter-spacing:-.01em; }
+    .hdr-r { display:flex; align-items:center; gap:7px; }
+    .pill { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:99px; font-size:11.5px; font-weight:500; background:var(--sub); color:var(--fg2); border:1px solid var(--bd); transition:all .22s var(--ease); }
+    .pill.running { background:var(--oks); color:var(--ok); border-color:transparent; }
+    .pill.busy { background:var(--accs); color:var(--acc); border-color:transparent; }
+    .dot { width:7px; height:7px; border-radius:50%; background:var(--fg3); }
+    .pill.running .dot { background:var(--ok); }
+    .pill.busy .dot { background:var(--acc); animation:breathe 1.2s ease-in-out infinite; }
+    @keyframes breathe { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.4;transform:scale(.76)} }
+    .icon-btn { width:28px; height:28px; border-radius:8px; border:1px solid var(--bd); background:var(--surf); color:var(--fg2); display:grid; place-items:center; cursor:pointer; transition:all .15s var(--ease); }
+    .icon-btn:hover { background:var(--sub); color:var(--fg); }
+    .card { background:var(--surf); border:1px solid var(--bd); border-radius:14px; padding:12px 14px; box-shadow:var(--sh-card); transition:background .25s var(--ease),border-color .25s var(--ease); }
+    .head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .title { font-size:13.5px; font-weight:600; }
+    .sub { font-size:11.5px; color:var(--fg2); margin-top:1px; }
+    .meta { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:9px; font-size:12px; color:var(--fg2); }
+    .tag { display:inline-flex; align-items:center; gap:5px; }
+    .ip { font:11px ui-monospace,Consolas,monospace; background:var(--sub); color:var(--fg2); padding:2px 7px; border-radius:6px; opacity:0; transition:opacity .25s var(--ease); }
+    .ip.show { opacity:1; }
+    .collapse { display:grid; grid-template-rows:0fr; opacity:0; transition:grid-template-rows .26s var(--ease),opacity .18s var(--ease); }
+    .collapse.open { grid-template-rows:1fr; opacity:1; }
+    .collapse > div { overflow:hidden; min-height:0; }
+    .mem-box { padding:8px 11px; margin-bottom:9px; border-radius:10px; background:var(--sub); }
+    .mem-row { display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:5px; color:var(--fg2); }
+    .mem-num { font-variant-numeric:tabular-nums; font-weight:600; color:var(--fg); }
+    .bar { height:5px; border-radius:99px; background:var(--bd); overflow:hidden; }
+    .bar-fill { height:100%; background:linear-gradient(90deg,var(--acc),#E68F6D); transform-origin:left; transform:scaleX(0); transition:transform .35s var(--ease); }
+    .btn { position:relative; display:inline-flex; align-items:center; justify-content:center; gap:6px; border:none; border-radius:10px; font:600 13px inherit; cursor:pointer; overflow:hidden; transition:all .15s var(--ease); }
+    .btn:active:not(:disabled) { transform:scale(.975); }
+    .btn:disabled { opacity:.58; cursor:default; }
+    .btn-pri { width:100%; height:40px; background:var(--acc); color:#FFF; box-shadow:0 4px 12px -4px rgba(217,119,87,.5); }
+    .btn-pri:hover:not(:disabled) { background:var(--acch); }
+    .btn-row { display:flex; gap:8px; margin-top:8px; }
+    .btn-gh { flex:1; height:33px; font-size:12px; font-weight:500; background:var(--sub); color:var(--fg); border:1px solid var(--bd); }
+    .btn-gh:hover:not(:disabled) { background:var(--hov); }
+    .btn-dng { flex:1.1; height:33px; font-size:12px; font-weight:500; background:var(--sub); color:var(--fg2); border:1px solid var(--bd); }
+    .btn-dng:hover:not(:disabled) { color:var(--dng); background:var(--dngs); border-color:transparent; }
+    .btn-dng.armed { flex:1.7; background:var(--dng); color:#FFF; border-color:transparent; }
+    .arm-bar { position:absolute; left:0; bottom:0; height:2px; width:100%; background:rgba(255,255,255,.7); transform-origin:left; transform:scaleX(0); }
+    .btn-dng.armed .arm-bar { animation:drain 4s linear forwards; }
+    @keyframes drain { from{transform:scaleX(1)} to{transform:scaleX(0)} }
+    .btn-sm { height:28px; padding:0 11px; font-size:11.5px; font-weight:500; border-radius:8px; background:var(--sub); color:var(--fg); border:1px solid var(--bd); }
+    .btn-sm:hover:not(:disabled) { background:var(--hov); }
+    .btn-sm.acc { background:var(--acc); color:#FFF; border-color:transparent; }
+    .ver-strip { display:flex; align-items:center; justify-content:space-between; margin-top:9px; padding-top:8px; border-top:1px solid var(--bd); font-size:11.5px; color:var(--fg2); }
+    .ver-num { font:11px ui-monospace,Consolas,monospace; color:var(--fg3); margin-left:5px; }
+    .link-btn { display:inline-flex; align-items:center; gap:4px; border:none; background:transparent; color:var(--fg2); font:500 11.5px inherit; padding:2px 6px; border-radius:6px; cursor:pointer; }
+    .link-btn:hover:not(:disabled) { background:var(--sub); color:var(--fg); }
+    .up-ban { margin-top:8px; padding:9px 11px; border-radius:10px; background:var(--accs); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .steps { display:flex; flex-direction:column; gap:6px; padding-top:9px; }
+    .step { display:flex; align-items:flex-start; gap:8px; padding:7px 9px; border-radius:9px; background:var(--sub); }
+    .step[data-state="pending"] { opacity:.55; }
+    .step[data-state="error"] { background:var(--dngs); }
+    .s-ico { width:16px; height:16px; margin-top:1px; flex-shrink:0; display:grid; place-items:center; }
+    .s-dot { width:6px; height:6px; border-radius:50%; background:var(--fg3); }
+    .spin { width:13px; height:13px; border-radius:50%; border:2px solid var(--accs); border-top-color:var(--acc); animation:sp .68s linear infinite; }
+    .btn-pri .spin { border-color:rgba(255,255,255,.35); border-top-color:#FFF; }
+    @keyframes sp { to{transform:rotate(360deg)} }
+    .s-lbl { font-size:12px; font-weight:500; }
+    .s-det { font-size:11px; color:var(--fg2); word-break:break-all; }
+    .ime-stage { margin:9px 0 10px; padding:10px; border-radius:10px; background:var(--sub); display:flex; flex-direction:column; align-items:center; gap:5px; }
+    .ime-mock { border-radius:10px; padding:7px 10px; min-width:280px; background:#FAF9F5; border:1px solid #E2DDD2; color:#22211F; box-shadow:0 6px 18px -6px rgba(31,30,29,.15); transition:all .22s var(--ease); }
+    .ime-mock.dark { background:#262523; border-color:#423E38; color:#ECE9E2; box-shadow:0 8px 22px -6px rgba(0,0,0,.48); }
+    .ime-mock.bump { transform:scale(1.018); }
+    .ime-draft { display:flex; align-items:center; gap:6px; padding-bottom:5px; margin-bottom:5px; border-bottom:1px solid #EAE5DC; font-size:12px; font-weight:500; }
+    .ime-mock.dark .ime-draft { border-bottom-color:#3A3732; }
+    .ime-badge { font-size:9.5px; font-weight:600; padding:1px 5px; border-radius:4px; background:rgba(217,119,87,.15); color:#C96442; }
+    .ime-mock.dark .ime-badge { background:rgba(223,125,93,.22); color:#EB8F6F; }
+    .ime-pre { font-size:11px; font-weight:500; color:#C96442; margin-bottom:4px; display:flex; justify-content:space-between; align-items:center; }
+    .ime-mock.dark .ime-pre { color:#EB8F6F; }
+    .ime-osd { font-size:10px; padding:1px 5px; border-radius:4px; background:rgba(217,119,87,.14); }
+    .ime-cands { display:flex; gap:5px; }
+    .ime-c { padding:2px 6px; border-radius:6px; white-space:nowrap; display:inline-flex; align-items:baseline; gap:3px; }
+    .ime-c .n { font-size:.8em; opacity:.52; }
+    .ime-c.on { background:linear-gradient(180deg,#DE7B5B,#D26C4C); color:#FFF; font-weight:500; }
+    .ime-c.on .n { opacity:.88; }
+    .grid { display:flex; flex-direction:column; gap:7px; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .lbl { font-size:12px; color:var(--fg2); white-space:nowrap; }
+    .seg { position:relative; display:inline-flex; padding:2.5px; border-radius:9px; background:var(--sub); border:1px solid var(--bd); }
+    .seg-pill { position:absolute; top:2.5px; bottom:2.5px; left:0; border-radius:6.5px; background:var(--surf); box-shadow:var(--sh-pill); transition:transform .24s var(--ease),width .24s var(--ease); pointer-events:none; }
+    .seg-b { position:relative; z-index:1; border:none; background:transparent; color:var(--fg2); font:500 11.5px inherit; padding:3.5px 9.5px; border-radius:6.5px; cursor:pointer; transition:color .16s var(--ease); }
+    .seg-b.active { color:var(--fg); font-weight:600; }
+    .toast { font-size:11px; font-weight:500; color:var(--ok); opacity:0; transition:opacity .18s var(--ease); }
+    .toast.show { opacity:1; }
+    .toast.err { color:var(--dng); }
+    .acc-btn { display:flex; align-items:center; justify-content:space-between; width:100%; border:none; background:transparent; color:inherit; padding:0; font:inherit; cursor:pointer; text-align:left; }
+    .chev { color:var(--fg3); transition:transform .24s var(--ease); }
+    .acc-btn[aria-expanded="true"] .chev { transform:rotate(180deg); color:var(--fg); }
+    .tr-bar { display:flex; justify-content:space-between; align-items:center; margin:8px 0; padding:6px 10px; border-radius:8px; background:var(--sub); font-size:11.5px; color:var(--fg2); font-variant-numeric:tabular-nums; }
+    .tr-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--fg3); margin-right:5px; }
+    .tr-dot.on { background:var(--ok); }
+    .fgrid { display:grid; grid-template-columns:1fr 78px; gap:7px; padding-top:9px; }
+    .fld { display:flex; flex-direction:column; gap:3px; }
+    .fld.full { grid-column:1 / -1; }
+    .fld label { font-size:11px; color:var(--fg2); }
+    .in-w { position:relative; display:flex; align-items:center; }
+    .inp { width:100%; height:31px; padding:0 9px; border-radius:8px; border:1px solid var(--bd); background:var(--sub); color:var(--fg); font:11.5px ui-monospace,Consolas,monospace; outline:none; }
+    .inp:focus { background:var(--surf); border-color:var(--acc); }
+    .eye { position:absolute; right:5px; border:none; background:transparent; color:var(--fg3); cursor:pointer; padding:3px; display:grid; place-items:center; }
+    .foot { text-align:center; font-size:11px; color:var(--fg3); }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 2.5L13.7 9.1L19.6 5.6L15.4 11.1L21.5 13.3L14.8 14.3L17.4 20.6L12 16.2L6.6 20.6L9.2 14.3L2.5 13.3L8.6 11.1L4.4 5.6L10.3 9.1L12 2.5Z" fill="#FAF9F5"/></svg></div>
+        <div class="brand-title">Claude 隔离桌面</div>
+      </div>
+      <div class="hdr-r">
+        <div class="pill" id="statusPill"><span class="dot"></span><span id="statusText">读取中</span></div>
+        <button class="icon-btn" id="themeToggle" title="切换控制中心明暗"><svg id="themeIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+      </div>
+    </header>
+
+    <!-- 1. 核心启动与状态 -->
+    <section class="card">
+      <div class="meta">
+        <span class="tag"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span id="regionSummary">独享加密节点 · 纯 IPv4</span></span>
+        <span class="ip" id="ipBadge"></span>
+      </div>
+
+      <div class="collapse" id="memCollapse"><div>
+        <div class="mem-box">
+          <div class="mem-row"><span>隔离笼子内存（吃紧自动清理）</span><span class="mem-num"><span id="memVal">0</span> MB / <span id="memLimit">3</span> GB</span></div>
+          <div class="bar"><div class="bar-fill" id="memBar"></div></div>
+        </div>
+      </div></div>
+
+      <button class="btn btn-pri" id="startBtn"><span id="startIco"></span><span id="startTxt">启动 Claude 隔离版</span></button>
+      <div class="collapse" id="startStepsBox"><div><div class="steps" id="startSteps"></div></div></div>
+
+      <div class="btn-row">
+        <button class="btn btn-gh" id="wsBtn">打开工作目录</button>
+        <button class="btn btn-dng" id="shutBtn" style="display:none"><span id="shutTxt">关闭释放内存</span><span class="arm-bar"></span></button>
+      </div>
+
+      <div class="ver-strip">
+        <div>Claude Desktop<span class="ver-num" id="verTxt"></span></div>
+        <div style="display:flex;align-items:center;gap:6px;"><span class="toast" id="upToast"></span><button class="link-btn" id="chkUpBtn">检查更新</button></div>
+      </div>
+      <div class="collapse" id="upBanBox"><div>
+        <div class="up-ban">
+          <div><div style="font-size:12px;font-weight:600" id="upTitle">发现官方新版</div><div class="sub">走加密隧道升级 · 保留登录态与输入法</div></div>
+          <button class="btn btn-sm acc" id="runUpBtn">立即更新</button>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- 2. 暖风中文输入法 -->
+    <section class="card">
+      <div class="head">
+        <div><div class="title">暖风中文输入法</div><div class="sub">选中文攒句，按回车出美式英语 · 改皮肤字号即刻无感生效</div></div>
+        <span class="toast" id="imeToast"></span>
+      </div>
+      <div class="ime-stage">
+        <div class="ime-mock" id="imeMock">
+          <div class="ime-draft" id="imeDraftRow"><span class="ime-badge">中→EN</span><span>帮我把这个按钮改成</span></div>
+          <div class="ime-pre"><span>yuan'jiao</span><span class="ime-osd" id="imeOsd">Alt+空格 切中英</span></div>
+          <div class="ime-cands" id="imeCands" style="font-size:13px">
+            <span class="ime-c on"><span class="n">1</span>圆角</span><span class="ime-c"><span class="n">2</span>原教</span><span class="ime-c"><span class="n">3</span>元角</span><span class="ime-c"><span class="n">4</span>远郊</span><span class="ime-c"><span class="n">5</span>圆觉</span>
+          </div>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="row"><span class="lbl">外观皮肤</span><div class="seg" data-ime="theme"><div class="seg-pill"></div><button class="seg-b active" data-val="auto">跟随 Claude</button><button class="seg-b" data-val="claude-light">暖纸浅</button><button class="seg-b" data-val="claude-dark">暖炭深</button></div></div>
+        <div class="row"><span class="lbl">候选字号</span><div class="seg" data-ime="font_size"><div class="seg-pill"></div><button class="seg-b" data-val="9.5">精致小</button><button class="seg-b active" data-val="10.5">标准</button><button class="seg-b" data-val="11.5">舒适大</button></div></div>
+        <div class="row"><span class="lbl">切中英键</span><div class="seg" data-ime="hotkey"><div class="seg-pill"></div><button class="seg-b active" data-val="Alt+space">Alt+空格</button><button class="seg-b" data-val="Control+semicolon">Ctrl+;</button><button class="seg-b" data-val="Control+space">Ctrl+空格</button></div></div>
+      </div>
+    </section>
+
+    <!-- 3. 中英自动互译 -->
+    <section class="card">
+      <div class="head">
+        <div><div class="title">中英自动互译</div><div class="sub">全离线运行 · 伴读窗自动贴边并同步 Claude 深浅色</div></div>
+        <span class="toast" id="trToast"></span>
+      </div>
+      <div class="grid" style="margin-top:9px">
+        <div class="row"><span class="lbl">打中文自动出美式</span><div class="seg" data-tr="en_commit_enabled"><div class="seg-pill"></div><button class="seg-b active" data-val="true">开启</button><button class="seg-b" data-val="false">关闭</button></div></div>
+        <div class="row"><span class="lbl">伴读翻译窗</span><div class="seg" data-tr="reader_autostart"><div class="seg-pill"></div><button class="seg-b active" data-val="true">随 Claude 自动开</button><button class="seg-b" data-val="false">手动打开</button></div></div>
+      </div>
+      <div class="collapse" id="trActBox"><div>
+        <div class="btn-row"><button class="btn btn-gh" id="openReaderBtn">打开伴读翻译窗</button><button class="btn btn-gh" id="unloadBtn" style="display:none">立即省电休眠</button></div>
+      </div></div>
+      <div style="margin-top:9px;padding-top:8px;border-top:1px solid var(--bd)">
+        <button class="acc-btn" id="trMoreBtn" aria-expanded="false">
+          <span style="font-size:11.5px;color:var(--fg2)" id="trMoreSum">更多翻译选项 · 自然职场 · 独显极速</span>
+          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="collapse" id="trMoreBox"><div>
+          <div class="tr-bar"><span><span class="tr-dot" id="trDot"></span><span id="trStTxt">离线待命</span></span><span id="trVram">闲置 5 分钟自动休眠</span></div>
+          <div class="grid">
+            <div class="row"><span class="lbl">美式语气</span><div class="seg" data-tr="en_style"><div class="seg-pill"></div><button class="seg-b active" data-val="natural">自然职场</button><button class="seg-b" data-val="casual">随和口语</button><button class="seg-b" data-val="formal">正式书面</button></div></div>
+            <div class="row"><span class="lbl">运行方式</span><div class="seg" data-tr="device_mode"><div class="seg-pill"></div><button class="seg-b active" data-val="gpu">独显极速</button><button class="seg-b" data-val="cpu">省电 CPU</button></div></div>
+          </div>
+        </div></div>
+      </div>
+    </section>
+
+    <!-- 4. 防泄露一键体检 + 节点设置 -->
+    <section class="card">
+      <div class="head">
+        <div><div class="title">防泄露一键体检</div><div class="sub" id="hcSum">核验身份、全盘隔离、纯 IPv4 与断网拦截</div></div>
+        <button class="btn btn-sm" id="hcBtn">开始体检</button>
+      </div>
+      <div class="collapse" id="hcBox"><div><div class="steps" id="hcList"></div></div></div>
+      <div style="margin-top:10px;padding-top:9px;border-top:1px solid var(--bd)">
+        <button class="acc-btn" id="nodeBtn" aria-expanded="false">
+          <div><div class="title" style="font-size:12.5px">独享节点配置</div><div class="sub" id="nodeSum">VLESS + Reality · 已就绪</div></div>
+          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="collapse" id="nodeBox"><div>
+          <div class="fgrid">
+            <div class="fld"><label>中转服务器地址</label><input class="inp" id="fServer" /></div>
+            <div class="fld"><label>端口</label><input class="inp" id="fPort" type="number" /></div>
+            <div class="fld full"><label>UUID</label><div class="in-w"><input class="inp" id="fUuid" type="password" style="padding-right:28px" /><button class="eye" type="button" data-eye="fUuid">👁</button></div></div>
+            <div class="fld full"><label>Reality SNI 域名</label><input class="inp" id="fSni" /></div>
+            <div class="fld full"><label>Reality Public Key</label><div class="in-w"><input class="inp" id="fPub" type="password" style="padding-right:28px" /><button class="eye" type="button" data-eye="fPub">👁</button></div></div>
+            <div class="fld full"><label>Short ID（可留空）</label><input class="inp" id="fSid" /></div>
+          </div>
+          <div class="head" style="margin-top:9px"><span class="toast" id="nodeToast"></span><button class="btn btn-sm acc" id="saveNodeBtn">保存并校验</button></div>
+        </div></div>
+      </div>
+    </section>
+
+    <div class="foot">关闭本窗口即自动退出服务 · 不占常驻内存</div>
+  </main>
+
+  <script>
+    const TOKEN = "__CAGE_TOKEN__";
+    const $ = (id) => document.getElementById(id);
+    const S = { busy:false, run:false, mem:0, armed:false, armT:null, nodeLoaded:false, ime:{theme:"auto",font_size:"10.5",hotkey:"Alt+space"}, tr:{en_commit_enabled:true,en_style:"natural",device_mode:"gpu",reader_autostart:true} };
+    const api = (p, o={}) => fetch(p, {...o, headers:{"Content-Type":"application/json","X-Cage-Token":TOKEN,...(o.headers||{})}}).then(r=>r.json());
+
+    const ICO = {
+      play: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>`,
+      win:  `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/></svg>`,
+      spin: `<span class="spin"></span>`,
+      ok:   `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="2.4" stroke-linecap="round"><path d="M5 13l4 4L19 7"/></svg>`,
+      err:  `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--dng)" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r=".8" fill="var(--dng)"/></svg>`,
+    };
+    const HK_TXT = {"Alt+space":"Alt+空格 切中英","Control+semicolon":"Ctrl+; 切中英","Control+space":"Ctrl+空格 切中英"};
+
+    function posPill(seg) {
+      const p = seg.querySelector(".seg-pill"), a = seg.querySelector(".seg-b.active");
+      if (p && a) { p.style.width = a.offsetWidth + "px"; p.style.transform = `translateX(${a.offsetLeft}px)`; }
+    }
+    const syncPills = () => document.querySelectorAll(".seg").forEach(posPill);
+
+    function toast(el, msg, err=false) {
+      el.textContent = msg; el.classList.toggle("err", err); el.classList.add("show");
+      clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    function setTheme(m) {
+      document.documentElement.dataset.theme = m;
+      $("themeIcon").innerHTML = m === "dark"
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+        : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+      renderIme(false);
+    }
+
+    function renderIme(bump=false) {
+      const dark = S.ime.theme === "claude-dark" || (S.ime.theme === "auto" && document.documentElement.dataset.theme === "dark");
+      $("imeMock").classList.toggle("dark", dark);
+      $("imeCands").style.fontSize = ({"9.5":"12px","10.5":"13px","11.5":"14.5px"})[S.ime.font_size] || "13px";
+      $("imeOsd").textContent = HK_TXT[S.ime.hotkey] || S.ime.hotkey;
+      $("imeDraftRow").style.display = S.tr.en_commit_enabled ? "flex" : "none";
+      if (bump) { $("imeMock").classList.add("bump"); clearTimeout($("imeMock")._b); $("imeMock")._b = setTimeout(()=>$("imeMock").classList.remove("bump"), 160); }
+      document.querySelectorAll(".seg[data-ime]").forEach(seg => {
+        seg.querySelectorAll(".seg-b").forEach(b => b.classList.toggle("active", b.dataset.val === S.ime[seg.dataset.ime]));
+        posPill(seg);
+      });
+    }
+
+    function renderTr(st=null) {
+      document.querySelectorAll(".seg[data-tr]").forEach(seg => {
+        const v = String(S.tr[seg.dataset.tr]);
+        seg.querySelectorAll(".seg-b").forEach(b => b.classList.toggle("active", b.dataset.val === v));
+        posPill(seg);
+      });
+      $("imeDraftRow").style.display = S.tr.en_commit_enabled ? "flex" : "none";
+      const sMap = {natural:"自然职场",casual:"随和口语",formal:"正式书面"};
+      $("trMoreSum").textContent = `更多翻译选项 · ${sMap[S.tr.en_style]||"自然职场"} · ${S.tr.device_mode==="gpu"?"独显极速":"省电 CPU"}`;
+      $("trActBox").classList.toggle("open", S.run);
+      const loaded = Boolean(st && st.model_loaded);
+      $("unloadBtn").style.display = (S.run && loaded) ? "inline-flex" : "none";
+      if (st) {
+        $("trDot").classList.toggle("on", loaded);
+        if (!S.run) { $("trStTxt").textContent = "已休眠"; $("trVram").textContent = "零显存占用"; }
+        else if (loaded) {
+          $("trStTxt").textContent = `运行中 · 约 ${Math.max(1, Math.ceil((st.idle_left_sec||0)/60))} 分钟无用休眠`;
+          $("trVram").textContent = st.vram_total_mb ? `显存 ${(st.vram_used_mb/1024).toFixed(1)}/${Math.round(st.vram_total_mb/1024)} GB` : "已就绪";
+        } else { $("trStTxt").textContent = "待命中 · 当前不占显存"; $("trVram").textContent = "打字自动预热"; }
+      }
+    }
+
+    function applyStatus(st) {
+      S.run = Boolean(st.wsl_running);
+      if (!S.busy) {
+        const p = $("statusPill"); p.classList.remove("busy","running");
+        if (S.run) { p.classList.add("running"); $("statusText").textContent = st.claude_running ? "Claude 运行中" : "笼子运行中"; }
+        else $("statusText").textContent = "已休眠 · 0 内存";
+        $("startBtn").disabled = !st.node_ready;
+        $("startIco").innerHTML = S.run ? ICO.win : ICO.play;
+        $("startTxt").textContent = !st.node_ready ? "请先在下方填写独享节点" : st.claude_running ? "再唤醒 Claude 窗口" : S.run ? "打开 Claude Desktop" : "启动 Claude 隔离版";
+      }
+      $("regionSummary").textContent = st.node_ready ? "独享加密节点 · 纯 IPv4" : "尚未填写独享节点";
+      $("ipBadge").textContent = st.exit_ip || ""; $("ipBadge").classList.toggle("show", Boolean(st.exit_ip));
+      $("memCollapse").classList.toggle("open", S.run);
+      const lim = Number(st.limit_gb || 3), mb = st.mem_mb || 0;
+      $("memLimit").textContent = lim.toFixed(0); $("memVal").textContent = mb.toLocaleString();
+      $("memBar").style.transform = `scaleX(${S.run ? Math.max(.02, Math.min(1, mb/(lim*1024))) : 0})`;
+      $("shutBtn").style.display = S.run ? "inline-flex" : "none";
+      if (!S.run && S.armed) disarm();
+      $("nodeSum").textContent = st.node_ready ? `VLESS + Reality · ${st.region_hint} · 已就绪` : "未配置 · 点击展开填写";
+      if (st.translate) S.tr = {...S.tr, ...st.translate};
+      renderTr(st.translator_status || {});
+      if (st.ime) {
+        S.ime = st.ime;
+        if (!S._tInit) { setTheme(st.ime.theme === "claude-dark" ? "dark" : "light"); S._tInit = true; }
+        else renderIme(false);
+      }
+      if (st.update) {
+        $("verTxt").textContent = st.update.installed ? `v${st.update.installed}` : "";
+        if (st.update.has_update && st.update.latest) $("upTitle").textContent = `发现新版本 v${st.update.latest}`;
+        $("upBanBox").classList.toggle("open", Boolean(st.update.has_update && st.update.latest && !S.busy));
+      }
+      if (S.run && st.proxy_active && !S._chk && !S.busy) { S._chk = true; setTimeout(()=>checkUp(true), 500); }
+    }
+
+    async function refresh() {
+      if (S.busy) return;
+      try { const st = await api("/api/status"); if (!S.busy) applyStatus(st); } catch (_) {}
+    }
+
+    function runStepSSE(url, evName, listEl, boxEl, steps, onDone) {
+      listEl.innerHTML = steps.map(([id, lbl, det]) => `<div class="step" data-id="${id}" data-state="pending"><div class="s-ico"><span class="s-dot"></span></div><div><div class="s-lbl">${lbl}</div><div class="s-det">${det}</div></div></div>`).join("");
+      boxEl.classList.add("open");
+      const setSt = (id, st, det) => {
+        const el = listEl.querySelector(`[data-id="${id}"]`);
+        if (!el) return;
+        el.dataset.state = st;
+        el.querySelector(".s-ico").innerHTML = st==="running"?ICO.spin:st==="done"?ICO.ok:st==="error"?ICO.err:`<span class="s-dot"></span>`;
+        if (det) el.querySelector(".s-det").textContent = det;
+      };
+      const es = new EventSource(`${url}?token=${encodeURIComponent(TOKEN)}`);
+      es.addEventListener(evName, e => { const d = JSON.parse(e.data); setSt(d.id, d.state, d.detail); });
+      es.addEventListener("complete", e => {
+        es.close();
+        const d = JSON.parse(e.data);
+        if (!d.ok) { const r = listEl.querySelector('[data-state="running"]'); if (r) setSt(r.dataset.id, "error", d.error); }
+        onDone(d);
+      });
+      es.onerror = () => { es.close(); onDone({ok:false, error:"连接中断"}); };
+    }
+
+    $("startBtn").addEventListener("click", () => {
+      if (S.busy) return;
+      S.busy = true; $("startBtn").disabled = true; $("startIco").innerHTML = ICO.spin; $("startTxt").textContent = "正在安全启动…";
+      $("statusPill").className = "pill busy"; $("statusText").textContent = "启动中";
+      runStepSSE("/api/events/start", "step", $("startSteps"), $("startStepsBox"), [
+        ["mount","挂载独立工作目录","等待挂载"], ["proxy","启动断网锁与加密隧道","等待校验"],
+        ["ip","核验出口 IPv4","等待连通"], ["launch","唤醒 Claude、输入法与伴读窗","等待拉起"],
+      ], d => {
+        S.busy = false;
+        if (d.ok) {
+          $("startIco").innerHTML = ICO.ok; $("startTxt").textContent = "已安全弹出 Claude 窗口";
+          setTimeout(()=>{ $("startStepsBox").classList.remove("open"); d.status ? applyStatus(d.status) : refresh(); }, 2000);
+        } else { $("startIco").innerHTML = ICO.err; $("startTxt").textContent = "启动未完成（点击重试）"; $("startBtn").disabled = false; if (d.status) applyStatus(d.status); }
+      });
+    });
+
+    async function checkUp(passive=false) {
+      if (S.busy || S._upBusy) return;
+      S._upBusy = true;
+      if (!passive) { $("chkUpBtn").disabled = true; $("chkUpBtn").textContent = "检查中…"; }
+      try {
+        const r = await api(`/api/update/check?passive=${passive?1:0}`);
+        if (r.ok && !r.skipped) {
+          $("verTxt").textContent = r.installed ? `v${r.installed}` : "";
+          if (r.has_update && r.latest) { $("upTitle").textContent = `发现新版本 v${r.latest}`; $("upBanBox").classList.add("open"); }
+          else if (!passive) toast($("upToast"), `已是最新 v${r.installed||r.latest}`);
+        } else if (!passive && !r.ok) toast($("upToast"), r.error || "检查失败", true);
+      } catch (_) { if (!passive) toast($("upToast"), "检查失败", true); }
+      finally { S._upBusy = false; if (!passive) { $("chkUpBtn").disabled = false; $("chkUpBtn").textContent = "检查更新"; } }
+    }
+    $("chkUpBtn").addEventListener("click", () => checkUp(false));
+
+    $("runUpBtn").addEventListener("click", () => {
+      if (S.busy) return;
+      S.busy = true; $("startBtn").disabled = $("runUpBtn").disabled = $("chkUpBtn").disabled = true;
+      $("upBanBox").classList.remove("open"); $("startIco").innerHTML = ICO.spin; $("startTxt").textContent = "正在安全升级…";
+      $("statusPill").className = "pill busy"; $("statusText").textContent = "更新中";
+      runStepSSE("/api/events/update", "step", $("startSteps"), $("startStepsBox"), [
+        ["prepare","安全关闭旧窗口","等待准备"], ["download","安装官方新版","等待下载"],
+        ["verify","核对版本号","等待校验"], ["relaunch","重新唤醒新版 Claude","等待启动"],
+      ], d => {
+        S.busy = false; $("runUpBtn").disabled = $("chkUpBtn").disabled = false;
+        if (d.ok) {
+          $("startIco").innerHTML = ICO.ok; $("startTxt").textContent = d.version ? `已升至 v${d.version}` : "更新完成";
+          setTimeout(()=>{ $("startStepsBox").classList.remove("open"); d.status ? applyStatus(d.status) : refresh(); }, 2000);
+        } else { $("startIco").innerHTML = ICO.err; $("startTxt").textContent = "更新未完成"; $("startBtn").disabled = false; if (d.status) applyStatus(d.status); }
+      });
+    });
+
+    function disarm() { S.armed = false; clearTimeout(S.armT); $("shutBtn").classList.remove("armed"); $("shutTxt").textContent = "关闭释放内存"; }
+    $("shutBtn").addEventListener("click", async () => {
+      if (S.busy) return;
+      if (!S.armed) { S.armed = true; $("shutBtn").classList.add("armed"); $("shutTxt").textContent = "再点确认关闭（将退出 Claude）"; S.armT = setTimeout(disarm, 4000); return; }
+      disarm(); S.busy = true; $("shutBtn").disabled = $("startBtn").disabled = true;
+      $("statusPill").className = "pill busy"; $("statusText").textContent = "释放内存中"; $("shutTxt").textContent = "正在关闭…";
+      try { const r = await api("/api/shutdown", {method:"POST"}); S.busy = false; $("shutBtn").disabled = $("startBtn").disabled = false; $("shutTxt").textContent = "关闭释放内存"; r.status ? applyStatus(r.status) : refresh(); }
+      catch (_) { S.busy = false; $("shutBtn").disabled = $("startBtn").disabled = false; $("shutTxt").textContent = "关闭释放内存"; $("statusText").textContent = "连接已断开，请重开本窗口"; }
+    });
+    document.addEventListener("click", e => { if (S.armed && !$("shutBtn").contains(e.target)) disarm(); });
+    $("wsBtn").addEventListener("click", () => api("/api/open-workspace", {method:"POST"}));
+
+    document.querySelectorAll(".seg[data-ime] .seg-b").forEach(b => b.addEventListener("click", async () => {
+      const k = b.closest(".seg").dataset.ime, v = b.dataset.val;
+      if (S.ime[k] === v) return;
+      S.ime[k] = v;
+      if (k === "theme" && v !== "auto") setTheme(v === "claude-dark" ? "dark" : "light");
+      renderIme(true); toast($("imeToast"), "同步中…");
+      try {
+        const r = await api("/api/ime", {method:"POST", body:JSON.stringify(S.ime)});
+        toast($("imeToast"), r.ok ? (r.live_reloaded ? "已生效" : "已保存") : (r.error||"失败"), !r.ok);
+      } catch (_) { toast($("imeToast"), "同步失败", true); }
+    }));
+
+    document.querySelectorAll(".seg[data-tr] .seg-b").forEach(b => b.addEventListener("click", async () => {
+      const k = b.closest(".seg").dataset.tr;
+      let v = b.dataset.val; if (v === "true") v = true; else if (v === "false") v = false;
+      if (S.tr[k] === v) return;
+      S.tr[k] = v; renderTr(); if (k === "en_commit_enabled") renderIme(true);
+      toast($("trToast"), "同步中…");
+      try {
+        const r = await api("/api/translate/prefs", {method:"POST", body:JSON.stringify({[k]:v})});
+        toast($("trToast"), r.ok ? (r.live_synced ? "已生效" : "已保存") : (r.error||"失败"), !r.ok);
+        if (r.status) applyStatus(r.status);
+      } catch (_) { toast($("trToast"), "同步失败", true); }
+    }));
+
+    $("openReaderBtn").addEventListener("click", async () => {
+      try { const r = await api("/api/reader/open", {method:"POST"}); toast($("trToast"), r.ok ? "伴读窗已唤出" : (r.error||"失败"), !r.ok); }
+      catch (_) { toast($("trToast"), "唤出失败", true); }
+    });
+    $("unloadBtn").addEventListener("click", async () => {
+      $("unloadBtn").disabled = true;
+      try { const r = await api("/api/translate/unload", {method:"POST"}); toast($("trToast"), r.ok ? (r.unloaded ? "显存已释放" : "已在休眠态") : "失败", !r.ok); if (r.status) applyStatus(r.status); }
+      finally { $("unloadBtn").disabled = false; }
+    });
+
+    $("hcBtn").addEventListener("click", () => {
+      if (S.busy) return;
+      S.busy = true; $("hcBtn").disabled = true; $("hcBtn").textContent = "体检中…"; $("hcSum").textContent = "正在逐项实测隔离与断网拦截…";
+      runStepSSE("/api/events/healthcheck", "check", $("hcList"), $("hcBox"), [
+        ["env","身份、时区与语言锁定","等待检测"], ["disk","全盘隔离（仅见工作目录）","等待检测"],
+        ["dns","纯 IPv4 与 DNS 锁死","等待检测"], ["ip","独享出口实测","等待检测"],
+        ["ks","断网保护真断实测","等待检测"], ["mem","内存上限与实时占用","等待检测"],
+      ], d => {
+        S.busy = false; $("hcBtn").disabled = false; $("hcBtn").textContent = "重新体检";
+        $("hcSum").textContent = d.ok ? "6 项全绿通过 · 零泄露风险" : `体检受阻：${d.error}`;
+        if (d.status) applyStatus(d.status);
+      });
+    });
+
+    const toggleAcc = (btn, box, cb) => btn.addEventListener("click", () => {
+      const op = btn.getAttribute("aria-expanded") !== "true";
+      btn.setAttribute("aria-expanded", String(op)); box.classList.toggle("open", op);
+      if (op && cb) cb();
+    });
+    toggleAcc($("trMoreBtn"), $("trMoreBox"), () => setTimeout(syncPills, 60));
+    toggleAcc($("nodeBtn"), $("nodeBox"), async () => {
+      if (S.nodeLoaded) return;
+      const n = (await api("/api/node")).node || {};
+      $("fServer").value = n.server||""; $("fPort").value = n.server_port||443; $("fUuid").value = n.uuid||"";
+      $("fSni").value = n.server_name||""; $("fPub").value = n.public_key||""; $("fSid").value = n.short_id||"";
+      S.nodeLoaded = true;
+    });
+    document.querySelectorAll("[data-eye]").forEach(b => b.addEventListener("click", () => { const i = $(b.dataset.eye); i.type = i.type==="password"?"text":"password"; }));
+    $("saveNodeBtn").addEventListener("click", async () => {
+      $("saveNodeBtn").disabled = true; toast($("nodeToast"), "保存中…");
+      try {
+        const r = await api("/api/node", {method:"POST", body:JSON.stringify({server:$("fServer").value, server_port:Number($("fPort").value||443), uuid:$("fUuid").value, server_name:$("fSni").value, public_key:$("fPub").value, short_id:$("fSid").value})});
+        toast($("nodeToast"), r.ok ? (r.synced ? "已保存并校验" : "已保存") : (r.error||"保存失败"), !r.ok);
+        if (r.ok) refresh();
+      } catch (_) { toast($("nodeToast"), "保存失败", true); }
+      finally { $("saveNodeBtn").disabled = false; }
+    });
+
+    $("themeToggle").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+    setInterval(() => { fetch(`/api/ping?token=${encodeURIComponent(TOKEN)}`, {method:"POST"}).catch(()=>{}); if (!S.busy) refresh(); }, 3000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !S.busy) refresh(); });
+    window.addEventListener("focus", () => { if (!S.busy) refresh(); });
+    window.addEventListener("beforeunload", () => navigator.sendBeacon(`/api/bye?token=${encodeURIComponent(TOKEN)}`));
+    window.addEventListener("resize", syncPills);
+    window.addEventListener("DOMContentLoaded", () => { setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light"); syncPills(); refresh(); });
+  </script>
+</body>
+</html>

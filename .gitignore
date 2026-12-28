@@ -1,0 +1,31 @@
+# Private node credentials & user preferences (NEVER commit!)
+config/node.json
+config/ime_prefs.json
+
+# WSL distro image, workspace & runtime caches
+distro/
+workspace/
+downloads/
+scripts/.ui-profile/
+scripts/.reader-profile/
+scripts/.reader_instance.json
+
+# Large binaries & model weights
+*.vhdx
+*.gguf
+*.tar.gz
+*.deb
+*.zip
+
+# Python & C++ build artifacts
+__pycache__/
+*.py[cod]
+*.so
+build/
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

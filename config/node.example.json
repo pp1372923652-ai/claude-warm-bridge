@@ -1,0 +1,12 @@
+{
+  "server": "YOUR_SERVER_IP_OR_DOMAIN",
+  "server_port": 443,
+  "uuid": "YOUR_VLESS_UUID_HERE",
+  "flow": "xtls-rprx-vision",
+  "server_name": "www.example.com",
+  "public_key": "YOUR_REALITY_PUBLIC_KEY",
+  "short_id": "",
+  "fingerprint": "chrome",
+  "timezone": "America/Los_Angeles",
+  "expected_region_hint": "US (Configured Node)"
+}

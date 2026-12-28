@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="claude-dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta id="themeColorMeta" name="theme-color" content="#1C1B1A" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23D97757'/%3E%3Cpath d='M32 13l3.6 13.4L49 30l-13.4 3.6L32 47l-3.6-13.4L15 30l13.4-3.6z' fill='%23FAF9F5'/%3E%3C/svg%3E" />
+<title>暖风伴读</title>
+<style>
+  /* Claude 原厂编辑风双主题体系（与官方 Claude Desktop 暗炭/暖纸色域无缝融合） */
+  :root {
+    --bg: #1C1B1A;
+    --bg-glass: rgba(28, 27, 26, 0.86);
+    --surface: #262523;
+    --surface-hover: #302E2B;
+    --user-bg: #2E2C29;
+    --code-bg: #141312;
+    --code-hd: #1D1C1A;
+    --line: rgba(255, 250, 240, 0.08);
+    --line-strong: rgba(255, 250, 240, 0.14);
+    --fg: #F2EFE9;
+    --fg-2: #B0AAA0;
+    --fg-3: #7A756D;
+    --accent: #DE7C5A;
+    --accent-soft: rgba(222, 124, 90, 0.14);
+    --accent-line: rgba(222, 124, 90, 0.42);
+    --danger: #D95B4D;
+    --ok: #5FB67A;
+    --scroll: rgba(255, 250, 240, 0.13);
+    --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.42);
+    --text-body: 14.5px;
+    --text-sm: 12.5px;
+    --text-xs: 11.5px;
+  }
+  html[data-theme="claude-light"] {
+    --bg: #FAF9F5;
+    --bg-glass: rgba(250, 249, 245, 0.88);
+    --surface: #F1EFE8;
+    --surface-hover: #E8E5DC;
+    --user-bg: #EFECE3;
+    --code-bg: #F3F1EA;
+    --code-hd: #EAE7DE;
+    --line: rgba(31, 30, 29, 0.08);
+    --line-strong: rgba(31, 30, 29, 0.14);
+    --fg: #1F1E1D;
+    --fg-2: #68635B;
+    --fg-3: #99938A;
+    --accent: #CC6B49;
+    --accent-soft: rgba(204, 107, 73, 0.12);
+    --accent-line: rgba(204, 107, 73, 0.38);
+    --danger: #C54B3C;
+    --ok: #2F8E52;
+    --scroll: rgba(31, 30, 29, 0.15);
+    --shadow-float: 0 10px 28px rgba(31, 30, 29, 0.12);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--fg);
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    font-size: var(--text-body); line-height: 1.72;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; overflow: hidden; }
+
+  /* 极简无压迫感顶栏（与 Edge 融合标题栏浑然一体，滚动后轻现分隔线） */
+  .topbar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 14px 9px;
+    background: var(--bg-glass);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid transparent;
+    flex-shrink: 0; user-select: none;
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .topbar.scrolled { border-bottom-color: var(--line); }
+
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13.5px; font-weight: 600; color: var(--fg); letter-spacing: -0.01em;
+  }
+  .brand-mark {
+    width: 18px; height: 18px; color: var(--accent); flex-shrink: 0;
+  }
+  .state-txt {
+    font-size: var(--text-xs); color: var(--accent); font-weight: 500;
+    display: none; align-items: center; gap: 5px; margin-left: 2px;
+  }
+  .state-txt.show { display: inline-flex; }
+  .state-txt.paused { color: var(--fg-3); }
+  .state-dot {
+    width: 5px; height: 5px; border-radius: 50%; background: var(--accent);
+    animation: breathe 1.3s ease-in-out infinite;
+  }
+  .state-txt.paused .state-dot { display: none; }
+  @keyframes breathe { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+  .spacer { flex: 1; }
+  .tools { display: flex; align-items: center; gap: 2px; }
+
+  .icon-btn {
+    width: 30px; height: 30px; border-radius: 8px;
+    border: none; background: transparent; color: var(--fg-2);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; position: relative;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--fg); }
+  .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .icon-btn.hidden { display: none; }
+  .icon-btn svg { width: 15px; height: 15px; stroke-width: 1.85; }
+
+  .text-btn {
+    height: 28px; padding: 0 10px; border-radius: 8px;
+    border: none; background: var(--surface); color: var(--fg);
+    font-size: var(--text-xs); font-weight: 500; cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .text-btn:hover { background: var(--surface-hover); }
+  .text-btn.armed { background: var(--danger); color: #fff; }
+  .text-btn.hidden { display: none; }
+
+  /* 按需展开搜索框 */
+  .search-wrap {
+    display: none; padding: 0 14px 10px;
+    background: var(--bg-glass); border-bottom: 1px solid var(--line);
+    flex-shrink: 0;
+  }
+  .search-wrap.open { display: block; }
+  .search-box {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 10px; padding: 0 10px; height: 34px;
+    transition: border-color 150ms ease-out;
+  }
+  .search-box:focus-within { border-color: var(--accent-line); }
+  .search-box svg { width: 14px; height: 14px; color: var(--fg-3); flex-shrink: 0; }
+  .search-input {
+    flex: 1; border: none; background: transparent; color: var(--fg);
+    font-size: var(--text-sm); outline: none; font-family: inherit;
+  }
+  .search-input::placeholder { color: var(--fg-3); }
+
+  /* 主对话阅读流：去框化杂志级排版，宽裕留白 */
+  .stream {
+    flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden;
+    padding: 14px 18px 86px;
+    display: flex; flex-direction: column; gap: 22px;
+  }
+  .stream::-webkit-scrollbar { width: 5px; }
+  .stream::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+  .stream:hover::-webkit-scrollbar-thumb { background: var(--scroll); }
+  .stream::-webkit-scrollbar-track { background: transparent; }
+
+  /* 空状态：克制通透 */
+  .empty {
+    margin: auto; text-align: center; padding: 36px 22px; max-width: 320px;
+  }
+  .empty-mark {
+    width: 34px; height: 34px; color: var(--accent); opacity: 0.9;
+    margin: 0 auto 14px; display: block;
+  }
+  .empty h3 {
+    font-size: 15.5px; font-weight: 600; color: var(--fg);
+    margin-bottom: 10px; letter-spacing: -0.01em;
+  }
+  .empty p {
+    font-size: var(--text-sm); color: var(--fg-2); line-height: 1.78;
+    text-wrap: balance;
+  }
+  .empty kbd {
+    display: inline-block; padding: 0 5px; font-family: inherit;
+    font-size: 11px; color: var(--fg); background: var(--surface);
+    border: 1px solid var(--line-strong); border-radius: 5px; line-height: 1.6;
+  }
+
+  /* 你的发言：Claude 官方同款轻柔圆角微亮气泡，零生硬边框 */
+  .user-row { display: flex; justify-content: flex-end; }
+  .user-bubble {
+    max-width: 84%;
+    background: var(--user-bg);
+    border-radius: 16px 16px 4px 16px;
+    padding: 10px 14px;
+    animation: rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .user-zh {
+    font-size: var(--text-body); color: var(--fg);
+    line-height: 1.62; white-space: pre-wrap; word-break: break-word;
+  }
+  .user-meta {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+    margin-top: 5px;
+  }
+  .user-en {
+    font-size: var(--text-xs); color: var(--fg-2);
+    line-height: 1.48; white-space: pre-wrap; word-break: break-word;
+  }
+  .ts { font-size: 11px; color: var(--fg-3); flex-shrink: 0; user-select: none; }
+
+  /* Claude 回复：无边框杂志直出排版（完全对标官方 Claude Desktop） */
+  .ai-turn {
+    display: flex; flex-direction: column; gap: 6px;
+    min-width: 0; max-width: 100%;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+    animation: rise 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .ai-turn:last-child { border-bottom: none; padding-bottom: 4px; }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .ai-head {
+    display: flex; align-items: center; gap: 7px; user-select: none;
+  }
+  .ai-sigil { width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }
+  .ai-name { font-size: var(--text-xs); font-weight: 600; color: var(--fg-2); }
+
+  /* 富文本 Markdown 正文 */
+  .md {
+    min-width: 0; max-width: 100%;
+    font-size: var(--text-body); color: var(--fg);
+    line-height: 1.76; word-break: break-word;
+  }
+  .md p { margin: 0 0 11px; }
+  .md p:last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3, .md h4 {
+    font-weight: 600; line-height: 1.42; color: var(--fg);
+    margin: 14px 0 7px; letter-spacing: -0.01em;
+  }
+  .md h1 { font-size: 16.5px; }
+  .md h2 { font-size: 15.5px; }
+  .md h3, .md h4 { font-size: var(--text-body); }
+  .md ul, .md ol { margin: 6px 0 11px 20px; }
+  .md li { margin: 4px 0; }
+  .md li::marker { color: var(--accent); }
+  .md strong { font-weight: 600; color: var(--fg); }
+  .md blockquote {
+    border-left: 2px solid var(--accent-line); padding-left: 12px;
+    color: var(--fg-2); margin: 10px 0;
+  }
+  .md code.inl {
+    font-family: "Cascadia Code", "Consolas", monospace; font-size: 12.5px;
+    background: var(--surface); color: var(--accent);
+    padding: 1px 6px; border-radius: 5px;
+  }
+  .md table {
+    width: 100%; border-collapse: collapse; margin: 10px 0; font-size: var(--text-sm);
+  }
+  .md th, .md td {
+    border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left;
+  }
+  .md th { color: var(--fg-2); font-weight: 600; border-bottom-color: var(--line-strong); }
+
+  /* 代码块 */
+  .code-block {
+    max-width: 100%; min-width: 0;
+    background: var(--code-bg); border: 1px solid var(--line);
+    border-radius: 11px; margin: 10px 0; overflow: hidden;
+  }
+  .code-head {
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--code-hd); border-bottom: 1px solid var(--line);
+    padding: 5px 11px; font-size: var(--text-xs); color: var(--fg-3); user-select: none;
+  }
+  .code-pre {
+    max-width: 100%; padding: 10px 12px; overflow-x: auto;
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 12.2px; line-height: 1.56; color: var(--fg); white-space: pre;
+  }
+
+  /* 轻盈悬停操作行（平时柔和退隐，不抢正文视觉） */
+  .ai-actions {
+    display: flex; align-items: center; gap: 4px; margin-top: 2px;
+    opacity: 0.48;
+    transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .ai-turn:hover .ai-actions, .ai-actions.pinned { opacity: 1; }
+  .act-btn {
+    border: none; background: transparent; color: var(--fg-2);
+    border-radius: 6px; padding: 3px 7px; font-size: var(--text-xs);
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    transition: background-color 140ms ease-out, color 140ms ease-out;
+  }
+  .act-btn:hover { background: var(--surface); color: var(--fg); }
+  .act-btn svg { width: 13px; height: 13px; stroke-width: 1.9; }
+
+  /* 英文原文折叠区：轻盈左竖线引用风，绝不嵌套死黑盒子 */
+  .orig-box {
+    display: none; margin-top: 6px; padding: 8px 12px;
+    border-left: 2px solid var(--line-strong);
+    background: var(--surface); border-radius: 0 9px 9px 0;
+    font-size: var(--text-sm); color: var(--fg-2);
+    white-space: pre-wrap; word-break: break-word; line-height: 1.62;
+  }
+  .orig-box.open { display: block; animation: rise 160ms ease-out; }
+
+  .placeholder {
+    font-size: var(--text-sm); color: var(--fg-3);
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+
+  /* 悬浮底部岛（查看新译文 / 清空撤销 / 文件投递 / 工作区新产出） */
+  .dock-toast {
+    position: fixed; left: 14px; right: 14px; bottom: 14px; z-index: 40;
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px;
+    background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: 13px; box-shadow: var(--shadow-float);
+    font-size: var(--text-xs); color: var(--fg);
+    animation: rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .dock-toast.show { display: flex; }
+  .dock-msg {
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; color: var(--fg);
+  }
+  .dock-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .pill-primary {
+    background: var(--accent); color: #fff; border: none; border-radius: 8px;
+    padding: 5px 11px; font-size: var(--text-xs); font-weight: 600; cursor: pointer;
+    transition: opacity 140ms ease-out;
+  }
+  .pill-primary:hover { opacity: 0.9; }
+  .pill-soft {
+    background: var(--accent-soft); color: var(--accent); border: none; border-radius: 8px;
+    padding: 5px 10px; font-size: var(--text-xs); font-weight: 600; cursor: pointer;
+  }
+  .pill-ghost {
+    background: transparent; color: var(--fg-2); border: none; border-radius: 7px;
+    padding: 5px 8px; font-size: var(--text-xs); cursor: pointer;
+  }
+  .pill-ghost:hover { background: var(--surface-hover); color: var(--fg); }
+
+  /* 拖放暖风磨砂罩（平时彻底隐藏，仅拖文件滑入时浮现） */
+  .drop-mask {
+    position: fixed; inset: 10px; z-index: 90;
+    display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    background: var(--bg-glass);
+    border: 1.5px dashed var(--accent); border-radius: 16px;
+    backdrop-filter: blur(10px);
+    pointer-events: none; text-align: center; padding: 26px;
+  }
+  .drop-mask.show { display: flex; animation: rise 140ms ease-out; }
+  .drop-ico {
+    width: 46px; height: 46px; border-radius: 14px;
+    background: var(--accent-soft); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .drop-title { font-size: 15px; font-weight: 600; color: var(--fg); }
+  .drop-sub { font-size: var(--text-xs); color: var(--fg-2); max-width: 270px; line-height: 1.6; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header id="topbar" class="topbar">
+    <div class="brand">
+      <span id="statusTxt" class="state-txt"><span class="state-dot"></span><span id="statusLabel"></span></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="tools">
+      <button id="btnSnap" class="text-btn hidden" title="重新紧贴 Claude 右侧">吸附</button>
+      <button id="btnSendFile" class="icon-btn" title="传文件或视频给 Claude（也可直接拖进窗口）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+        </svg>
+      </button>
+      <button id="btnSearch" class="icon-btn" title="搜索双语历史 (Ctrl+F)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+      </button>
+      <button id="btnPause" class="icon-btn" title="暂停自动翻译">
+        <svg id="pauseIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+        </svg>
+      </button>
+      <button id="btnClear" class="icon-btn hidden" title="清空伴读记录">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+        </svg>
+      </button>
+      <button id="btnClearConfirm" class="text-btn armed hidden">确认清空</button>
+    </div>
+    <input id="filePicker" type="file" multiple style="display:none" />
+  </header>
+
+  <div id="searchWrap" class="search-wrap">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+      </svg>
+      <input id="searchInput" class="search-input" type="text" placeholder="搜索中文译文或英文原文…" />
+      <button id="btnSearchClose" class="pill-ghost" style="padding:2px 6px">收起</button>
+    </div>
+  </div>
+
+  <div id="dropMask" class="drop-mask">
+    <div class="drop-ico">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+    </div>
+    <div class="drop-title">松手传给 Claude</div>
+    <div class="drop-sub">支持图片、文档、代码、MP4 视频与多文件（最大 2 GB）<br>聊天自动备好附件，视频/大文件自动备好安全路径</div>
+  </div>
+
+  <main id="stream" class="stream">
+    <div id="emptyBox" class="empty">
+      <svg class="empty-mark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2.5l1.9 7.1 7.1 1.9-7.1 1.9-1.9 7.1-1.9-7.1-7.1-1.9 7.1-1.9z"/>
+      </svg>
+      <h3>随时伴读</h3>
+      <p>中英输入与 Claude 译文自动同步<br><br>拖入文件回 Claude 按 <kbd>Ctrl+V</kbd> 发送<br>选中旧英文按 <kbd>Ctrl+C</kbd> 单独划译</p>
+    </div>
+  </main>
+
+  <div id="dockToast" class="dock-toast">
+    <span id="dockMsg" class="dock-msg"></span>
+    <div id="dockActs" class="dock-acts"></div>
+  </div>
+</div>
+
+<script>
+const TOKEN = "__READER_TOKEN__";
+const api = (path, opts = {}) => fetch(`${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(TOKEN)}`, {
+  ...opts,
+  headers: { "Content-Type": "application/json", "X-Reader-Token": TOKEN, ...(opts.headers || {}) },
+});
+
+const $ = (id) => document.getElementById(id);
+const topbar = $("topbar");
+const streamEl = $("stream");
+const emptyBox = $("emptyBox");
+const statusTxt = $("statusTxt");
+const statusLabel = $("statusLabel");
+const btnSnap = $("btnSnap");
+const btnPause = $("btnPause");
+const pauseIcon = $("pauseIcon");
+const btnClear = $("btnClear");
+const btnClearConfirm = $("btnClearConfirm");
+const btnSearch = $("btnSearch");
+const searchWrap = $("searchWrap");
+const searchInput = $("searchInput");
+const btnSendFile = $("btnSendFile");
+const filePicker = $("filePicker");
+const dropMask = $("dropMask");
+const dockToast = $("dockToast");
+const dockMsg = $("dockMsg");
+const dockActs = $("dockActs");
+const themeColorMeta = $("themeColorMeta");
+
+const ICO_PAUSE = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+const ICO_PLAY  = '<polygon points="6 4 20 12 6 20 6 4"/>';
+const ICO_COPY  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const ICO_ORIG  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h14"/></svg>';
+
+let items = [];
+let paused = false;
+let searchKw = "";
+let clearArmTimer = null;
+let toastTimer = null;
+let toastKind = "";
+let lastUploadedRels = [];
+let dragDepth = 0;
+const cardMap = new Map();
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderInline(s) {
+  const slots = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+    const i = slots.length;
+    slots.push(`<code class="inl">${esc(c)}</code>`);
+    return `\u0000C${i}\u0000`;
+  });
+  s = esc(s);
+  s = s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a || b}</strong>`);
+  s = s.replace(/(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, "<em>$1</em>");
+  return s.replace(/\u0000C(\d+)\u0000/g, (_, i) => slots[Number(i)]);
+}
+
+function renderMarkdown(md) {
+  if (!md || !md.trim()) return `<span class="placeholder">正在生成中文译文…</span>`;
+  const parts = [];
+  const re = /```([\w+-]*)\n([\s\S]*?)```/g;
+  let pos = 0, m;
+  while ((m = re.exec(md)) !== null) {
+    if (m.index > pos) parts.push({ type: "prose", text: md.slice(pos, m.index) });
+    parts.push({ type: "code", lang: (m[1] || "code").trim(), code: m[2].replace(/\n$/, "") });
+    pos = re.lastIndex;
+  }
+  if (pos < md.length) parts.push({ type: "prose", text: md.slice(pos) });
+
+  return parts.map((p) => {
+    if (p.type === "code") {
+      const encoded = encodeURIComponent(p.code);
+      return `<div class="code-block"><div class="code-head"><span>${esc(p.lang)}</span><button class="act-btn" data-copy="${encoded}">复制代码</button></div><pre class="code-pre">${esc(p.code)}</pre></div>`;
+    }
+    const lines = p.text.trim().split("\n");
+    const html = [];
+    let i = 0;
+    while (i < lines.length) {
+      const ln = lines[i].trimEnd();
+      if (!ln.trim()) { i++; continue; }
+      let hm;
+      if ((hm = ln.match(/^\s*(#{1,4})\s+(.+)$/))) {
+        const lvl = hm[1].length;
+        html.push(`<h${lvl}>${renderInline(hm[2])}</h${lvl}>`);
+        i++; continue;
+      }
+      if (/^\s*>\s?/.test(ln)) {
+        const bq = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          bq.push(renderInline(lines[i].replace(/^\s*>\s?/, "")));
+          i++;
+        }
+        html.push(`<blockquote>${bq.join("<br>")}</blockquote>`);
+        continue;
+      }
+      if (/^\s*[-*•]\s+/.test(ln)) {
+        const lis = [];
+        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+          lis.push(`<li>${renderInline(lines[i].replace(/^\s*[-*•]\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ul>${lis.join("")}</ul>`);
+        continue;
+      }
+      if (/^\s*\d+\.\s+/.test(ln)) {
+        const lis = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          lis.push(`<li>${renderInline(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ol>${lis.join("")}</ol>`);
+        continue;
+      }
+      if (/^\|.+\|$/.test(ln.trim()) && i + 1 < lines.length && /^\|[\s:-]+\|$/.test(lines[i + 1].trim())) {
+        const parseRow = (r) => r.trim().slice(1, -1).split("|").map((c) => c.trim());
+        const headers = parseRow(ln);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /^\|.+\|$/.test(lines[i].trim())) {
+          rows.push(parseRow(lines[i]));
+          i++;
+        }
+        html.push(`<table><thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !/^\s*(#{1,4}\s+|>\s?|[-*•]\s+|\d+\.\s+|\|.+\|$)/.test(lines[i])) {
+        para.push(renderInline(lines[i].trimEnd()));
+        i++;
+      }
+      html.push(`<p>${para.join("<br>")}</p>`);
+    }
+    return html.join("");
+  }).join("");
+}
+
+function showToast(kind, msg, buttons = [], autoHideMs = 0) {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  toastKind = kind;
+  dockMsg.textContent = msg;
+  dockMsg.title = msg;
+  dockActs.innerHTML = "";
+  for (const b of buttons) {
+    const el = document.createElement("button");
+    el.className = b.cls || "pill-soft";
+    el.textContent = b.label;
+    el.addEventListener("click", b.onClick);
+    dockActs.appendChild(el);
+  }
+  dockToast.classList.add("show");
+  if (autoHideMs > 0) {
+    toastTimer = setTimeout(() => hideToast(kind), autoHideMs);
+  }
+}
+
+function hideToast(onlyKind = "") {
+  if (onlyKind && toastKind !== onlyKind) return;
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  toastKind = "";
+  dockToast.classList.remove("show");
+}
+
+function nearBottom() {
+  return (streamEl.scrollHeight - streamEl.clientHeight - streamEl.scrollTop) < 92;
+}
+function scrollBottom() {
+  streamEl.scrollTop = streamEl.scrollHeight;
+  hideToast("jump");
+}
+
+function syncChrome() {
+  const has = items.length > 0;
+  emptyBox.style.display = has ? "none" : "block";
+  const armed = !btnClearConfirm.classList.contains("hidden");
+  btnClear.classList.toggle("hidden", !has || armed);
+  pauseIcon.innerHTML = paused ? ICO_PLAY : ICO_PAUSE;
+  btnPause.title = paused ? "恢复自动翻译" : "暂停自动翻译";
+  btnPause.classList.toggle("active", paused);
+
+  const anyLive = items.some((x) => x.streaming);
+  if (paused) {
+    statusLabel.textContent = "已暂停";
+    statusTxt.className = "state-txt show paused";
+  } else if (anyLive) {
+    statusLabel.textContent = "翻译中";
+    statusTxt.className = "state-txt show";
+  } else {
+    statusTxt.className = "state-txt";
+  }
+}
+
+function matchSearch(it) {
+  if (!searchKw) return true;
+  const kw = searchKw.toLowerCase();
+  return (it.zh || "").toLowerCase().includes(kw) || (it.en || "").toLowerCase().includes(kw);
+}
+
+function createCardDom(it) {
+  const key = it.msg_key || `${it.role}#${it.id}`;
+  if (it.role === "user") {
+    const row = document.createElement("div");
+    row.className = "user-row";
+    row.innerHTML = `<div class="user-bubble">
+      <div class="user-zh">${esc(it.zh || "")}</div>
+      <div class="user-meta">
+        <span class="user-en">${esc(it.en || "")}</span>
+        <span class="ts">${esc(it.ts || "")}</span>
+      </div>
+    </div>`;
+    return { root: row, bodyEl: null, origEl: null, item: it, key };
+  }
+
+  const art = document.createElement("article");
+  art.className = "ai-turn";
+  const label = it.source === "selection" ? "Claude · 选段" : "Claude";
+  art.innerHTML = `
+    <div class="ai-head">
+      <svg class="ai-sigil" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2.5l1.9 7.1 7.1 1.9-7.1 1.9-1.9 7.1-1.9-7.1-7.1-1.9 7.1-1.9z"/>
+      </svg>
+      <span class="ai-name">${label}</span>
+      <span class="ts">${esc(it.ts || "")}</span>
+    </div>
+    <div class="md"></div>
+    <div class="ai-actions">
+      <button class="act-btn btn-copy">${ICO_COPY}<span>复制</span></button>
+      <button class="act-btn btn-orig">${ICO_ORIG}<span>原文</span></button>
+    </div>
+    <div class="orig-box"></div>
+  `;
+  const bodyEl = art.querySelector(".md");
+  const origEl = art.querySelector(".orig-box");
+  const actionsEl = art.querySelector(".ai-actions");
+  const btnOrig = art.querySelector(".btn-orig");
+  const btnCopy = art.querySelector(".btn-copy");
+
+  bodyEl.innerHTML = renderMarkdown(it.zh || "");
+  origEl.textContent = (it.en || "").trim();
+
+  btnOrig.addEventListener("click", () => {
+    const open = origEl.classList.toggle("open");
+    actionsEl.classList.toggle("pinned", open);
+    btnOrig.querySelector("span").textContent = open ? "收起原文" : "原文";
+  });
+  btnCopy.addEventListener("click", async () => {
+    await copyText(it.zh || "", btnCopy.querySelector("span"), "复制");
+  });
+  return { root: art, bodyEl, origEl, item: it, key };
+}
+
+async function copyText(text, labelEl, origLabel) {
+  try {
+    await navigator.clipboard.writeText(text);
+    labelEl.textContent = "已复制";
+    setTimeout(() => { labelEl.textContent = origLabel; }, 1200);
+  } catch {}
+}
+
+streamEl.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-copy]");
+  if (!btn) return;
+  copyText(decodeURIComponent(btn.dataset.copy), btn, "复制代码");
+});
+
+streamEl.addEventListener("scroll", () => {
+  topbar.classList.toggle("scrolled", streamEl.scrollTop > 6);
+  if (nearBottom()) hideToast("jump");
+});
+
+function rebuildAll() {
+  cardMap.clear();
+  for (const ch of Array.from(streamEl.children)) {
+    if (ch !== emptyBox) ch.remove();
+  }
+  for (const it of items) {
+    const entry = createCardDom(it);
+    entry.root.style.display = matchSearch(it) ? "" : "none";
+    cardMap.set(entry.key, entry);
+    streamEl.appendChild(entry.root);
+  }
+  syncChrome();
+}
+
+function upsertItem(it, autoScroll = true) {
+  const key = it.msg_key || `${it.role}#${it.id}`;
+  const stick = nearBottom();
+  const existing = cardMap.get(key);
+  if (existing) {
+    Object.assign(existing.item, it);
+    if (existing.bodyEl) existing.bodyEl.innerHTML = renderMarkdown(existing.item.zh || "");
+    if (existing.origEl && it.en) existing.origEl.textContent = it.en.trim();
+    existing.root.style.display = matchSearch(existing.item) ? "" : "none";
+  } else {
+    items.push(it);
+    const entry = createCardDom(it);
+    entry.root.style.display = matchSearch(it) ? "" : "none";
+    cardMap.set(key, entry);
+    streamEl.appendChild(entry.root);
+  }
+  syncChrome();
+  if (autoScroll) {
+    if (stick) requestAnimationFrame(scrollBottom);
+    else if (toastKind !== "undo" && toastKind !== "upload" && toastKind !== "output") {
+      showToast("jump", "收到新的中文译文", [{ label: "查看新译文", cls: "pill-primary", onClick: scrollBottom }]);
+    }
+  }
+}
+
+function applyDelta(msgKey, zh, en) {
+  const entry = cardMap.get(msgKey);
+  if (!entry) return;
+  const stick = nearBottom();
+  entry.item.zh = zh;
+  if (en) {
+    entry.item.en = en;
+    if (entry.origEl) entry.origEl.textContent = en.trim();
+  }
+  if (entry.bodyEl) entry.bodyEl.innerHTML = renderMarkdown(zh);
+  entry.root.style.display = matchSearch(entry.item) ? "" : "none";
+  if (stick) requestAnimationFrame(scrollBottom);
+}
+
+function dropItem(msgKey) {
+  const entry = cardMap.get(msgKey);
+  if (entry) { entry.root.remove(); cardMap.delete(msgKey); }
+  items = items.filter((x) => (x.msg_key || `${x.role}#${x.id}`) !== msgKey);
+  syncChrome();
+}
+
+function applyTheme(t) {
+  if (t === "claude-dark" || t === "claude-light") {
+    document.documentElement.setAttribute("data-theme", t);
+    const hex = t === "claude-dark" ? "#1C1B1A" : "#FAF9F5";
+    // 通过重建 <meta name="theme-color"> 强制 Edge --app 原生标题栏实时同步浅/暗色
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.content = hex;
+    document.head.appendChild(meta);
+  }
+}
+
+// 顶栏交互
+btnSnap.addEventListener("click", () => api("/api/snap", { method: "POST", body: "{}" }));
+btnPause.addEventListener("click", () => api("/api/pause", { method: "POST", body: JSON.stringify({ paused: !paused }) }));
+
+function disarmClear() {
+  if (clearArmTimer) { clearTimeout(clearArmTimer); clearArmTimer = null; }
+  btnClearConfirm.classList.add("hidden");
+  syncChrome();
+}
+btnClear.addEventListener("click", () => {
+  btnClear.classList.add("hidden");
+  btnClearConfirm.classList.remove("hidden");
+  clearArmTimer = setTimeout(disarmClear, 3500);
+});
+btnClearConfirm.addEventListener("click", () => {
+  disarmClear();
+  api("/api/clear", { method: "POST", body: "{}" });
+});
+
+function toggleSearch(force) {
+  const open = force !== undefined ? force : !searchWrap.classList.contains("open");
+  searchWrap.classList.toggle("open", open);
+  btnSearch.classList.toggle("active", open);
+  if (open) { searchInput.focus(); searchInput.select(); }
+  else {
+    searchKw = ""; searchInput.value = "";
+    for (const entry of cardMap.values()) entry.root.style.display = "";
+  }
+}
+btnSearch.addEventListener("click", () => toggleSearch());
+$("btnSearchClose").addEventListener("click", () => toggleSearch(false));
+searchInput.addEventListener("input", () => {
+  searchKw = searchInput.value.trim();
+  for (const entry of cardMap.values()) entry.root.style.display = matchSearch(entry.item) ? "" : "none";
+});
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); toggleSearch(true); }
+  else if (e.key === "Escape" && searchWrap.classList.contains("open")) { toggleSearch(false); }
+});
+
+// 全格式安全拖放 / 选文件 / Ctrl+V 中转（Chat 附件 + Claude Code 安全路径双栖）
+function uploadOneFile(f, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/upload-file?name=${encodeURIComponent(f.name || "file")}&token=${encodeURIComponent(TOKEN)}`);
+    xhr.setRequestHeader("X-Reader-Token", TOKEN);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total);
+    };
+    xhr.onload = () => {
+      try { resolve(JSON.parse(xhr.responseText || "{}")); }
+      catch { resolve({ ok: false, error: `上传失败 (HTTP ${xhr.status})` }); }
+    };
+    xhr.onerror = () => reject(new Error("unreadable"));
+    xhr.send(f);
+  });
+}
+
+async function relayFilesToClaude(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && (f.size > 0 || f.name));
+  if (!files.length) return;
+  showToast("upload", `正在安全传入 ${files.length} 个文件…`);
+
+  const uploaded = [], names = [];
+  let failMsg = "";
+  for (const f of files) {
+    try {
+      const res = await uploadOneFile(f, (loaded, total) => {
+        if (total >= 2 * 1024 * 1024) {
+          const pct = Math.min(99, Math.round((loaded / total) * 100));
+          showToast("upload", `正在传入「${f.name}」(${pct}%)…`);
+        }
+      });
+      if (res.ok && res.rel_path) { uploaded.push(res.rel_path); names.push(res.saved_name); }
+      else failMsg = res.error || "写入失败";
+    } catch {
+      failMsg = "暂不支持直接拖整个文件夹，请选中里面的文件拖进来";
+    }
+  }
+
+  if (!uploaded.length) {
+    lastUploadedRels = [];
+    showToast("upload", failMsg || "未读取到可发送的文件", [
+      { label: "目录", cls: "pill-ghost", onClick: () => api("/api/open-uploads", { method: "POST", body: "{}" }) },
+    ], 6000);
+    return;
+  }
+
+  lastUploadedRels = uploaded;
+  const stResp = await api("/api/stage-uploads", {
+    method: "POST",
+    body: JSON.stringify({ rel_paths: uploaded, mode: "auto", focus_claude: true }),
+  }).then((r) => r.json()).catch(() => ({ ok: false }));
+
+  const label = names.length === 1 ? `「${names[0]}」` : `${names.length} 个文件`;
+  const mode = stResp.mode || "files";
+  const dirBtn = { label: "目录", cls: "pill-ghost", onClick: () => api("/api/open-uploads", { method: "POST", body: "{}" }) };
+  const pathBtn = {
+    label: mode === "path" ? "再复制路径" : "改贴路径",
+    cls: "pill-soft",
+    onClick: async () => {
+      const r = await api("/api/stage-uploads", {
+        method: "POST",
+        body: JSON.stringify({ rel_paths: lastUploadedRels, mode: "path", focus_claude: true }),
+      }).then((x) => x.json()).catch(() => ({ ok: false }));
+      if (r.ok) showToast("upload", "已复制安全路径 · 在 Claude Code 按 Ctrl+V 引用", [dirBtn], 7000);
+    },
+  };
+  const msg = !stResp.ok
+    ? `已存安全区 ${label} · 请在 Claude 点 + 选择`
+    : (mode === "path"
+      ? `已存工作区 ${label} · 在 Claude Code 按 Ctrl+V 引用`
+      : `已备好 ${label} · 回 Claude 按 Ctrl+V 粘贴`);
+  showToast("upload", msg, [pathBtn, dirBtn], 9500);
+}
+
+btnSendFile.addEventListener("click", () => { filePicker.value = ""; filePicker.click(); });
+filePicker.addEventListener("change", () => { if (filePicker.files?.length) relayFilesToClaude(filePicker.files); });
+
+function hasFiles(e) {
+  return Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+}
+window.addEventListener("dragenter", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth++; dropMask.classList.add("show");
+});
+window.addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+});
+window.addEventListener("dragleave", (e) => {
+  if (!hasFiles(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropMask.classList.remove("show");
+});
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; dropMask.classList.remove("show");
+  const dtItems = Array.from(e.dataTransfer.items || []);
+  const hasDir = dtItems.some((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()?.isDirectory);
+  const realFiles = Array.from(e.dataTransfer.files || []).filter((f, idx) => {
+    const ent = dtItems[idx]?.webkitGetAsEntry?.();
+    return !ent || ent.isFile;
+  });
+  if (realFiles.length) relayFilesToClaude(realFiles);
+  else if (hasDir) {
+    showToast("upload", "暂不支持直接拖文件夹，请选中里面的文件拖进来", [
+      { label: "目录", cls: "pill-ghost", onClick: () => api("/api/open-uploads", { method: "POST", body: "{}" }) },
+    ], 6500);
+  }
+});
+window.addEventListener("paste", (e) => {
+  if (document.activeElement === searchInput) return;
+  const files = Array.from(e.clipboardData?.files || []);
+  if (files.length) { e.preventDefault(); relayFilesToClaude(files); }
+});
+
+// 建立 SSE 实时流
+function connectSSE() {
+  const es = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
+  es.addEventListener("init", (e) => {
+    const d = JSON.parse(e.data);
+    items = Array.isArray(d.items) ? d.items : [];
+    paused = Boolean(d.paused);
+    applyTheme(d.theme);
+    btnSnap.classList.toggle("hidden", d.snapped !== false);
+    rebuildAll();
+    requestAnimationFrame(scrollBottom);
+  });
+  es.addEventListener("win_state", (e) => {
+    const d = JSON.parse(e.data);
+    if ("snapped" in d) btnSnap.classList.toggle("hidden", Boolean(d.snapped));
+  });
+  es.addEventListener("workspace_output", (e) => {
+    const d = JSON.parse(e.data);
+    if (!d.rel_path) return;
+    showToast("output", `工作区新产出「${d.name}」`, [
+      { label: "打开", cls: "pill-primary", onClick: () => api("/api/open-output", { method: "POST", body: JSON.stringify({ rel_path: d.rel_path }) }) },
+      { label: "定位", cls: "pill-ghost", onClick: () => api("/api/reveal-output", { method: "POST", body: JSON.stringify({ rel_path: d.rel_path }) }) },
+    ], 14000);
+  });
+  es.addEventListener("theme", (e) => applyTheme(JSON.parse(e.data).theme));
+  es.addEventListener("state", (e) => {
+    const d = JSON.parse(e.data);
+    if ("paused" in d) { paused = Boolean(d.paused); syncChrome(); }
+  });
+  es.addEventListener("item", (e) => upsertItem(JSON.parse(e.data).item, true));
+  es.addEventListener("meta", (e) => {
+    const d = JSON.parse(e.data);
+    const entry = cardMap.get(d.msg_key);
+    if (entry && d.en) {
+      entry.item.en = d.en;
+      if (entry.origEl) entry.origEl.textContent = d.en.trim();
+    }
+  });
+  es.addEventListener("delta", (e) => {
+    const d = JSON.parse(e.data);
+    applyDelta(d.msg_key, d.zh, d.en);
+  });
+  es.addEventListener("done", (e) => upsertItem(JSON.parse(e.data).item, true));
+  es.addEventListener("drop", (e) => dropItem(JSON.parse(e.data).msg_key));
+  es.addEventListener("clear", () => {
+    items = [];
+    rebuildAll();
+    showToast("undo", "已清空伴读记录", [
+      { label: "撤销", cls: "pill-soft", onClick: () => { hideToast("undo"); api("/api/restore", { method: "POST", body: "{}" }); } },
+    ], 5500);
+  });
+  es.addEventListener("restore", (e) => {
+    items = JSON.parse(e.data).items || [];
+    rebuildAll();
+    requestAnimationFrame(scrollBottom);
+  });
+}
+
+connectSSE();
+</script>
+</body>
+</html>
