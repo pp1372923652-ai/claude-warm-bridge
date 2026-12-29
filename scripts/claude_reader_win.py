@@ -51,6 +51,11 @@ NO_WIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 WIN_TITLE = "暖风伴读"
 
 
+def has_cjk(text: str) -> bool:
+    """判断文本是否包含中文汉字（纯英文/数字走 0ms 原样直通，不调用翻译模型）。"""
+    return bool(re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", text or ""))
+
+
 def sanitize_filename(raw_name: str) -> str:
     """安全清洗上传文件名，去除路径段与非法字符，保留可读中文与扩展名。"""
     base = os.path.basename(str(raw_name or "").replace("\\", "/")).strip()
@@ -213,8 +218,18 @@ class Win32Bridge:
         self.u32.CloseClipboard.restype = wt.BOOL
         self.u32.GetClipboardData.argtypes = [wt.UINT]
         self.u32.GetClipboardData.restype = ctypes.c_void_p
+        self.u32.EmptyClipboard.argtypes = []
+        self.u32.EmptyClipboard.restype = wt.BOOL
+        self.u32.SetClipboardData.argtypes = [wt.UINT, ctypes.c_void_p]
+        self.u32.SetClipboardData.restype = ctypes.c_void_p
         self.u32.GetClipboardSequenceNumber.argtypes = []
         self.u32.GetClipboardSequenceNumber.restype = wt.DWORD
+        self.u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        self.u32.GetAsyncKeyState.restype = ctypes.c_short
+        self.k32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+        self.k32.GlobalAlloc.restype = ctypes.c_void_p
+        self.k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        self.k32.GlobalFree.restype = ctypes.c_void_p
         self.k32.GlobalSize.argtypes = [ctypes.c_void_p]
         self.k32.GlobalSize.restype = ctypes.c_size_t
         self.k32.GlobalLock.argtypes = [ctypes.c_void_p]
@@ -528,6 +543,146 @@ class Win32Bridge:
         finally:
             self.u32.CloseClipboard()
 
+    def set_clipboard_text(self, text: str) -> bool:
+        """安全写入 UTF-16LE 文本到 Windows 剪贴板（兼作直发兜底备份）。"""
+        if not self.enabled or not text:
+            return False
+        data = text.encode("utf-16-le") + b"\x00\x00"
+        if not self._open_clipboard(retries=5, delay=0.02):
+            return False
+        h = None
+        try:
+            self.u32.EmptyClipboard()
+            h = self.k32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+            if not h:
+                return False
+            ptr = self.k32.GlobalLock(h)
+            if not ptr:
+                self.k32.GlobalFree(h)
+                h = None
+                return False
+            try:
+                ctypes.memmove(ptr, data, len(data))
+            finally:
+                self.k32.GlobalUnlock(h)
+            if not self.u32.SetClipboardData(self.CF_UNICODETEXT, h):
+                self.k32.GlobalFree(h)
+                h = None
+                return False
+            h = None  # 所有权已移交系统
+            return True
+        except Exception:
+            if h:
+                self.k32.GlobalFree(h)
+            return False
+        finally:
+            self.u32.CloseClipboard()
+
+    def _wait_keys_released(self, max_wait: float = 0.16) -> None:
+        """发送自动粘贴前短暂等待 Enter/Shift/Ctrl/Alt 松开，避免物理串键。"""
+        vks = (0x0D, 0x10, 0x11, 0x12)  # VK_RETURN, VK_SHIFT, VK_CONTROL, VK_MENU
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
+            if not any(self.u32.GetAsyncKeyState(vk) & 0x8000 for vk in vks):
+                return
+            time.sleep(0.015)
+
+    def _send_ctrl_v(self) -> bool:
+        """用 Win32 原生 SendInput 向当前获焦的 Claude 窗口发送干净的 Ctrl+V。"""
+        if not self.enabled:
+            return False
+        ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+        class INPUT_U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wt.DWORD), ("u", INPUT_U)]
+
+        INPUT_KEYBOARD = 1
+        KEYEVENTF_KEYUP = 0x0002
+        VK_CONTROL = 0x11
+        VK_V = 0x56
+        seq = (INPUT * 4)(
+            INPUT(type=INPUT_KEYBOARD, u=INPUT_U(ki=KEYBDINPUT(wVk=VK_CONTROL, dwFlags=0))),
+            INPUT(type=INPUT_KEYBOARD, u=INPUT_U(ki=KEYBDINPUT(wVk=VK_V, dwFlags=0))),
+            INPUT(type=INPUT_KEYBOARD, u=INPUT_U(ki=KEYBDINPUT(wVk=VK_V, dwFlags=KEYEVENTF_KEYUP))),
+            INPUT(type=INPUT_KEYBOARD, u=INPUT_U(ki=KEYBDINPUT(wVk=VK_CONTROL, dwFlags=KEYEVENTF_KEYUP))),
+        )
+        sent = int(self.u32.SendInput(4, ctypes.byref(seq), ctypes.sizeof(INPUT)))
+        return sent == 4
+
+    def _send_vk(self, vk: int) -> bool:
+        """用 Win32 原生 SendInput 发送单次干净按键（如一步直发时的 VK_RETURN）。"""
+        if not self.enabled:
+            return False
+        ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+        class INPUT_U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wt.DWORD), ("u", INPUT_U)]
+
+        seq = (INPUT * 2)(
+            INPUT(type=1, u=INPUT_U(ki=KEYBDINPUT(wVk=vk, dwFlags=0))),
+            INPUT(type=1, u=INPUT_U(ki=KEYBDINPUT(wVk=vk, dwFlags=0x0002))),
+        )
+        return int(self.u32.SendInput(2, ctypes.byref(seq), ctypes.sizeof(INPUT))) == 2
+
+    def deliver_text_to_claude(self, text: str, auto_paste: bool = True, auto_submit: bool = False) -> dict:
+        """将译好的地道美式英语经单源 Windows 剪贴板无损同步至 Claude 并自动填入（避免双端争抢触发 WSLg weston SIGABRT）。"""
+        clean = str(text or "")
+        if not clean:
+            return {"staged": False, "focused": False, "pasted": False, "submitted": False}
+        # 提前登记防划译回环，避免刚发出的译文被伴读窗误判为手动 Ctrl+C 划译
+        now = time.monotonic()
+        self.ignore_clip_until = now + 2.5
+        self.last_clip_text = clean.strip()
+        self.last_clip_ts = now
+
+        # 关键防崩铁律（规避 WSLg weston xwayland/selection.c:610 SIGABRT）：
+        # 纯文本仅单向写入 Windows CF_UNICODETEXT 由 WSLg 原生同步进 X11，严禁紧接着调 xclip 反向强抢 X11 所有权！
+        win_ok = self.set_clipboard_text(clean)
+        staged = win_ok
+        if not win_ok:
+            x11_res = wsl_json("/clipboard/stage-text", "POST", {"text": clean}, timeout=3.0)
+            staged = bool(x11_res and x11_res.get("ok"))
+
+        ch, _ = self.find_windows()
+        focused = self.focus_claude()
+        pasted = False
+        submitted = False
+        if staged and focused and auto_paste:
+            self._wait_keys_released(0.18)
+            # 留 95ms 让 WSLg RDP 桥接单向把纯文本同步就位且焦点稳落在 Claude 输入框
+            time.sleep(0.095)
+            pasted = self._send_ctrl_v()
+            if pasted and auto_submit:
+                # 留 115ms 让 Claude 输入框完成粘贴内容挂载，再二次确认前台确是 Claude 后才发送回车
+                time.sleep(0.115)
+                if ch and int(self.u32.GetForegroundWindow()) == ch:
+                    submitted = self._send_vk(0x0D)  # VK_RETURN
+        return {"staged": staged, "focused": focused, "pasted": pasted, "submitted": submitted}
+
     def has_clipboard_image(self) -> bool:
         """零数据读取检测 Windows 剪贴板当前是否包含截图/位图（兼容微信 Alt+A image/png 与 CF_DIB/V5）。"""
         if not self.enabled:
@@ -795,6 +950,7 @@ class Win32Bridge:
 
 
 BRIDGE = Win32Bridge()
+OVERLAY_REF = None
 
 
 class WorkspaceWatcher:
@@ -861,7 +1017,7 @@ class WorkspaceWatcher:
 
 
 def resolve_workspace_file(rel_path: str) -> pathlib.Path | None:
-    """严格白名单解析 workspace 内文件，防止越权打开任意路径。"""
+    """严格白名单解析 workspace/ 内文件，防止越权打开任意路径。"""
     try:
         root = WORKSPACE_DIR.resolve()
         clean = str(rel_path or "").replace("\\", "/").lstrip("/")
@@ -928,6 +1084,19 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return self.wfile.write(raw)
 
+        if p.path == "/manifest.json":
+            with WIN_STATE_LOCK:
+                t = WIN_STATE["theme"]
+            bg = "#1C1B1A" if t == "claude-dark" else "#FAF9F5"
+            manifest = {
+                "name": WIN_TITLE,
+                "short_name": WIN_TITLE,
+                "display": "standalone",
+                "theme_color": bg,
+                "background_color": bg,
+            }
+            return self._json(manifest)
+
         if not self._auth():
             return self._json({"error": "unauthorized"}, 403)
 
@@ -935,6 +1104,11 @@ class ReaderHttpHandler(BaseHTTPRequestHandler):
             st = wsl_json("/reader/state", timeout=2.5) or {"ok": False, "items": [], "paused": False, "theme": "claude-dark"}
             with WIN_STATE_LOCK:
                 st["snapped"] = WIN_STATE["snapped"]
+            if OVERLAY_REF is not None:
+                try:
+                    st["overlay"] = OVERLAY_REF.status_dict()
+                except Exception:
+                    pass
             return self._json(st)
 
         if p.path == "/api/events":
@@ -1218,10 +1392,34 @@ def main() -> None:
             time.sleep(0.06)
         server.shutdown()
 
+    global OVERLAY_REF
+    overlay = None
+    if not no_browser and BRIDGE.enabled:
+        try:
+            from claude_host_ime_overlay import HostImeOverlay
+
+            def _cur_theme() -> str:
+                with WIN_STATE_LOCK:
+                    return str(WIN_STATE.get("theme", "claude-dark"))
+
+            overlay = HostImeOverlay(
+                BRIDGE,
+                wsl_json,
+                _cur_theme,
+                on_notice_fn=lambda msg: broadcast_local("ime_notice", {"msg": msg}),
+            )
+            overlay.start()
+            OVERLAY_REF = overlay
+        except Exception:
+            overlay = None
+            OVERLAY_REF = None
+
     threading.Thread(target=bridge_loop, daemon=True).start()
     try:
         server.serve_forever()
     finally:
+        if overlay is not None:
+            overlay.stop()
         server.server_close()
         try:
             if STATE_FILE.exists():

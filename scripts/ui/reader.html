@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta id="themeColorMeta" name="theme-color" content="#1C1B1A" />
+<link rel="manifest" href="/manifest.json?token=__READER_TOKEN__" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23D97757'/%3E%3Cpath d='M32 13l3.6 13.4L49 30l-13.4 3.6L32 47l-3.6-13.4L15 30l13.4-3.6z' fill='%23FAF9F5'/%3E%3C/svg%3E" />
 <title>暖风伴读</title>
 <style>
@@ -1020,6 +1021,12 @@ function connectSSE() {
   es.addEventListener("clip_image_ready", () => {
     if (toastKind !== "undo" && toastKind !== "upload" && toastKind !== "output") {
       showToast("clip", "已同步剪贴板截图 · 在 Claude 直接 Ctrl+V 粘贴", [], 2400);
+    }
+  });
+  es.addEventListener("ime_notice", (e) => {
+    const d = JSON.parse(e.data);
+    if (d.msg && toastKind !== "undo" && toastKind !== "upload" && toastKind !== "output") {
+      showToast("clip", d.msg, [], 2200);
     }
   });
   es.addEventListener("workspace_output", (e) => {

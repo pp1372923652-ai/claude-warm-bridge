@@ -799,6 +799,70 @@ def http_json(path: str, method: str = "GET", body: dict | None = None, timeout:
         return None
 
 
+def find_active_input_box(doc: AtspiNode | None) -> dict | None:
+    """从当前 Claude 文档无障碍树提取实时聚焦/主输入框坐标（零侵入，供宿主机原生输入条像素级跟随）。"""
+    if doc is None:
+        return None
+    try:
+        atspi = doc._atspi
+        dc = doc._acc.get_component_iface()
+        if not dc:
+            return None
+        wse = dc.get_extents(atspi.CoordType.SCREEN)
+        if wse.width < 200 or wse.height < 160:
+            return None
+
+        best: dict | None = None
+        stack = [(doc._acc, 0)]
+        visited = 0
+        while stack and visited < 1800:
+            acc, depth = stack.pop()
+            if acc is None or depth > 28:
+                continue
+            visited += 1
+            try:
+                st = acc.get_state_set()
+                editable = bool(st and st.contains(atspi.StateType.EDITABLE))
+                focused = bool(st and st.contains(atspi.StateType.FOCUSED))
+                if editable:
+                    role = (acc.get_role_name() or "").lower()
+                    attrs = acc.get_attributes() or {}
+                    xrole = (attrs.get("xml-roles") or "").lower()
+                    if role in ("entry", "text", "paragraph", "document web") or "textbox" in xrole:
+                        comp = acc.get_component_iface()
+                        if comp:
+                            se = comp.get_extents(atspi.CoordType.SCREEN)
+                            if se.width >= 120 and se.height >= 16:
+                                cand = {
+                                    "x": int(se.x),
+                                    "y": int(se.y),
+                                    "w": int(se.width),
+                                    "h": int(se.height),
+                                    "rel_x": int(se.x - wse.x),
+                                    "rel_y": int(se.y - wse.y),
+                                    "win_w": int(wse.width),
+                                    "win_h": int(wse.height),
+                                    "focused": focused,
+                                }
+                                if focused:
+                                    return cand
+                                # 优先选择最接近主提示词输入框的大宽度 textbox
+                                if best is None or cand["w"] > best["w"]:
+                                    best = cand
+                cc = acc.get_child_count()
+                if cc > 160:
+                    continue
+                for i in range(cc - 1, -1, -1):
+                    ch = acc.get_child_at_index(i)
+                    if ch is not None:
+                        stack.append((ch, depth + 1))
+            except Exception:
+                continue
+        return best
+    except Exception:
+        return None
+
+
 def find_claude_app(atspi_mod) -> AtspiNode | None:
     try:
         desk = atspi_mod.get_desktop(0)
@@ -840,6 +904,9 @@ def run_daemon() -> None:
     cached_feed: AtspiNode | None = None
     cached_cid = ""
     located_at = 0.0
+    last_box_scan = 0.0
+    last_box_push = 0.0
+    last_box_sig: tuple | None = None
 
     while not stop_flag[0]:
         now = time.monotonic()
@@ -879,6 +946,17 @@ def run_daemon() -> None:
                 doc, cid = find_chat_document(app)
                 feed = find_feed_node(doc) if doc else None
                 cached_doc, cached_feed, cached_cid = doc, feed, cid
+
+            # 轻量同步当前 Claude 真实输入框坐标（变动立刻上报，平时每 2 秒保活）
+            if cached_doc is not None and (now - last_box_scan >= 0.45):
+                last_box_scan = now
+                box = find_active_input_box(cached_doc)
+                if box:
+                    sig = (box["rel_x"], box["rel_y"], box["w"], box["h"], box["win_w"], box["win_h"])
+                    if sig != last_box_sig or (now - last_box_push >= 2.0):
+                        last_box_sig = sig
+                        last_box_push = now
+                        http_json("/reader/input-box", "POST", box, timeout=1.0)
 
             if cached_feed is not None and cached_cid:
                 arts = collect_articles(cached_feed)

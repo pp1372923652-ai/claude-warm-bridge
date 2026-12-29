@@ -65,7 +65,7 @@ Environment=DISPLAY=:0
 Environment=WAYLAND_DISPLAY=
 Environment=LANG=en_US.UTF-8
 Environment=LC_ALL=en_US.UTF-8
-ExecStart=/usr/bin/fcitx5 --disable=wayland,waylandim
+ExecStart=/usr/bin/fcitx5 --disable=wayland,waylandim,clipboard
 TimeoutStopSec=2
 Restart=always
 RestartSec=1
@@ -98,7 +98,7 @@ WantedBy=default.target
 UNIT_TRANSLATOR = """[Unit]
 Description=Claude Cage Offline Bidirectional Translator Daemon
 ConditionUser=claude
-After=default.target
+After=basic.target
 
 [Service]
 Type=simple

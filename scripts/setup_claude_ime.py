@@ -60,6 +60,7 @@ FirstRun=False
 
 [Fuzzy]
 VE_UE=True
+V_U=True
 NG_GN=True
 Inner=True
 InnerShort=True

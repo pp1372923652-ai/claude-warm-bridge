@@ -3,7 +3,7 @@
 
 用法：
   python tests/test_all.py          # 运行全部纯离线单元与契约回归测试（~1秒，零副作用）
-  python tests/test_all.py --live   # 额外运行真机端到端验证（笼内服务、混沌自愈、15句语境防抢答、Windows磁吸）
+  python tests/test_all.py --live   # 额外运行真机端到端验证（笼内服务、混沌自愈、9句防抢答、Windows磁吸）
 """
 
 from __future__ import annotations
@@ -642,6 +642,74 @@ class ReaderHubTests(unittest.TestCase):
         self.assertEqual(tr.lookup_short_chat_reply("错", "casual"), "Nope!")
         self.assertIn("wrong", tr.BAD_ISOLATED_WORDS)
         self.assertEqual(dict(tr.match_zh2en_glossary("我打算去把洗衣机的衣服拿回来")).get("我打算"), "I'm going to")
+
+    def test_native_composer_helpers_and_ime_fuzzy_config(self):
+        """验证原地 Windows 原生暖风输入条热键解析、坐标布局、防划译回环及笼内拼音安全模糊项。"""
+        import claude_host_ime_overlay as ov
+        import claude_reader_win as rwin
+        import setup_claude_ime as sime
+
+        self.assertFalse(rwin.has_cjk("Hello Claude 2026!"))
+        self.assertFalse(rwin.has_cjk("12345"))
+        self.assertTrue(rwin.has_cjk("给我写一个"))
+        self.assertIn("V_U=True", sime.PINYIN_CONF)
+        self.assertIn("NG_GN=True", sime.PINYIN_CONF)
+        self.assertNotIn("Correction=Qwerty", sime.PINYIN_CONF)
+
+        # 验证热键解析、实时输入框像素级跟随（新对话页居中 vs 聊天页贴底）与切输入法防误隐
+        self.assertEqual(ov.parse_hotkey_spec("Control+space"), (ov.MOD_NOREPEAT | ov.MOD_CONTROL, ov.VK_SPACE))
+        self.assertEqual(ov.parse_hotkey_spec("Alt+space"), (ov.MOD_NOREPEAT | ov.MOD_ALT, ov.VK_SPACE))
+        self.assertEqual(ov.parse_hotkey_spec("Control+semicolon"), (ov.MOD_NOREPEAT | ov.MOD_CONTROL, ov.VK_OEM_1))
+        # 用真实新对话页实测坐标验证：输入框在屏幕中央 (693, 514, 632x51)，浮条紧贴其正上方而非写死在底边
+        new_chat_box = {"rel_x": 431, "rel_y": 403, "w": 632, "h": 51, "win_w": 1198, "win_h": 790}
+        x, y, w, h1 = ov.calc_overlay_rect((230, 79, 1492, 933), (0, 0, 1920, 1032), dpi=96, lines=1, input_box=new_chat_box)
+        self.assertEqual(w, 632)
+        self.assertEqual(x, 693)
+        self.assertEqual(y + h1 + 10, 514)  # 像素级紧贴真实输入框正上方 10px
+        _, _, _, h3 = ov.calc_overlay_rect((230, 79, 1492, 933), (0, 0, 1920, 1032), dpi=96, lines=3, input_box=new_chat_box)
+        self.assertGreater(h3, h1)
+        self.assertTrue(ov.is_ime_or_shell_window("Shell_InputSwitchTopLevelWindow"))
+        self.assertTrue(ov.is_ime_or_shell_window("DoubaoIME_CandidateWnd"))
+        self.assertFalse(ov.is_ime_or_shell_window("Chrome_WidgetWin_1", "Google Chrome"))
+
+        # 验证中文连聊首键 0 吞字瞬唤判定边界（仅 Claude 前台纯小写 a-z 触发，快捷键/大写/注入/其他软件一律放行）
+        base_kw = dict(
+            chinese_mode=True, visible=False, busy=False, waking=False, muted=False,
+            fg_is_claude=True, ctrl=False, alt=False, shift=False, win=False, caps_lock=False,
+        )
+        self.assertTrue(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, 0, **base_kw))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYUP, ord("N"), 0, 0, **base_kw))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("1"), 0, 0, **base_kw))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ov.VK_SPACE, 0, 0, **base_kw))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("C"), 0, 0, **{**base_kw, "ctrl": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("A"), 0, 0, **{**base_kw, "alt": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("A"), 0, 0, **{**base_kw, "shift": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("H"), 0, 0, **{**base_kw, "win": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, 0, **{**base_kw, "caps_lock": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, 0, **{**base_kw, "fg_is_claude": False}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, 0, **{**base_kw, "chinese_mode": False}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, 0, **{**base_kw, "muted": True}))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), ov.LLKHF_INJECTED, 0, **base_kw))
+        self.assertFalse(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("N"), 0, ov.MAGIC_REPLAY_TAG, **base_kw))
+        # 唤起途中极速连敲保序缓冲（允许字母与空格继续保序入队）
+        self.assertTrue(ov.should_wake_on_key(ov.WM_KEYDOWN, ord("I"), 0, 0, **{**base_kw, "visible": True, "waking": True}))
+        self.assertTrue(ov.should_wake_on_key(ov.WM_KEYDOWN, ov.VK_SPACE, 0, 0, **{**base_kw, "visible": True, "waking": True}))
+
+        # 验证直发前防划译回环状态写入（不触碰真实系统剪贴板与窗口）
+        br = rwin.Win32Bridge()
+        br.set_clipboard_text = lambda _t: True
+        br.focus_claude = lambda: False
+        br.find_windows = lambda: (0, 0)
+        orig_wsl = rwin.wsl_json
+        rwin.wsl_json = lambda *_a, **_kw: {"ok": True, "bytes": 12}
+        try:
+            res = br.deliver_text_to_claude("Sounds good!", auto_paste=False, auto_submit=True)
+            self.assertTrue(res["staged"])
+            self.assertFalse(res["submitted"])
+            self.assertEqual(br.last_clip_text, "Sounds good!")
+            self.assertGreater(br.ignore_clip_until, time.monotonic())
+        finally:
+            rwin.wsl_json = orig_wsl
 
 
 def run_live_verification() -> int:

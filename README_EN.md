@@ -22,7 +22,7 @@ Run the **official, unmodified Linux Claude Desktop (Chat + Claude Code)** insid
 | Pain Point | How Claude Warm Bridge Solves It |
 | :--- | :--- |
 | **Wanting full disk isolation** while using Claude Desktop / Claude Code | Runs in an isolated Ubuntu 24.04 WSL 2 cage (`automount=false`, `interop=false`) where only a dedicated `workspace/` folder is visible — your `C:/D:/E:` drives stay completely invisible. |
-| **Thinking in Chinese, prompting in natural English** without copy-pasting | Custom C++ `fcitx5` module (`libcageencommit.so`) buffers Chinese selections and translates them locally in **~60–120 ms** on `Enter` (pure numbers/ASCII pass through at 0 ms; `Shift+Enter` sends raw Chinese). |
+| **Thinking in Chinese, prompting in natural English** without copy-pasting or weak Linux IME typo correction | **Seamless Windows-native floating composer** (`claude_host_ime_overlay.py`) with full TSF support for **any Windows IME** (Doubao, Microsoft Pinyin, WeType, Sogou, `Win+H` voice), **zero-drop first-key auto-wake** for continuous Chinese chatting (no repeated `Ctrl+Space` needed), pixel-accurate input-box tracking, and ~60–150 ms offline EN commit (plus native C++ `fcitx5` fallback). |
 | **Reading long English replies smoothly** without API fees or client hacks | 100% offline local translation (`llama.cpp` + `Hy-MT3-1.8B`) paired with a headless read-only W3C ARIA collector and a native Windows 11 DWM-snapped companion reader. |
 | **WSLg cannot paste WeChat screenshots or drag Windows files into Linux GUI windows** | Press `Alt+A` in WeChat or take any Windows screenshot, switch to Claude, and hit `Ctrl+V` directly (auto-bridged to X11 clipboard); or drag any image, PDF, code file, or `.mp4` video (up to 2 GB) onto the reader. |
 
@@ -38,10 +38,10 @@ Run the **official, unmodified Linux Claude Desktop (Chat + Claude Code)** insid
 
 ## Key Features
 
-1. **Native C++ Input Method: "Compose in Chinese → Enter for Idiomatic English"**
-   - Built as a native `fcitx5` C++ addon (`libcageencommit.so`) with a zero-ghosting GTK3/Cairo candidate popup engineered to bypass WSLg popup artifact bugs.
-   - Supports cursor navigation inside the draft bar, digit/uppercase triggers, **backtick `` `code/filename` `` passthrough**, `v`-prefixed quick English insertion, and **`Tab` in-place English draft preview** before sending.
-   - **Zero dropped keystrokes during cold-start**: keys typed while the model is warming up or translating are buffered and seamlessly replayed right after commit.
+1. **Seamless Windows-Native Floating Composer (Full TSF IME + Continuous Chinese Auto-Wake)**
+   - Bridges the WSLg IME gap using `OleInitialize` + `RICHEDIT50W` (`SES_USECTF`) + hidden tool-owner window so modern pure-TSF neural IMEs (**Doubao, Microsoft Pinyin, WeType, Sogou, `Win+H` voice**) work at full fidelity right above Claude's real input box, while silently locking the guest `fcitx5` in English mode to avoid conflicts.
+   - **Zero-drop first-key auto-wake & pixel-accurate tracking**: tracks Claude's live input-box coordinates via read-only ARIA (`/reader/input-box` — centered on New Chat, anchored at bottom in active chats, draggable with remembered offset & double-click reset). Stays in **Continuous Chinese Mode** by default: after sending a message, just start typing lowercase pinyin `a–z` inside Claude and a zero-blocking `WH_KEYBOARD_LL` gate pops up the bar and replays initial keystrokes in exact order with 0 dropped letters. Press `Ctrl+Space` anytime to switch to raw English passthrough; 0 interference with all other Windows apps or shortcuts (`Ctrl+C/V`, `Alt+A`, `Win+Space`).
+   - **One-Enter send & WSLg crash-proofing**: includes a persistent **`Send on Enter` / `Fill on Enter`** pill (`Ctrl+Enter` always sends, `Shift+Enter` sends raw Chinese, `Tab` previews English on demand, `↑` recalls last message, `Ctrl+V` relays WeChat screenshots). Uses single-source Windows clipboard text sync plus `fcitx5 --disable=wayland,waylandim,clipboard` to completely eliminate upstream WSLg `weston` `SIGABRT` selection-race crashes. Also keeps the native C++ `fcitx5` addon (`libcageencommit.so`) + zero-ghosting GTK3/Cairo candidate panel as a Linux-native fallback.
 2. **100% Offline Local Bidirectional Translation (`Hy-MT3-1.8B-Q8_0` 5-Layer Tuning + GPU/CPU)**
    - Powered by `llama.cpp` + near-lossless 8-bit **`Hy-MT3-1.8B-Q8_0`** (with automatic `Q4_K_M` fallback & lossless `f16` KV cache, ~3.5 GB VRAM hot on an 8 GB RTX GPU, or pure CPU mode).
    - **Dual-slot isolated KV cache** (Slot 0 for ZH→EN, Slot 1 for EN→ZH — never evicting each other) + HTTP Keep-Alive pooling + automatic VRAM unload after 5 min idle or when Claude exits.
@@ -75,11 +75,13 @@ flowchart LR
     end
 
     subgraph WIN["Windows 11 Host (Zero Resident)"]
-        RDR["claude_reader_win.py + reader.html<br/>Native DWM Snap + 2GB Drag-and-Drop + Output Watcher"]
+        OVL["claude_host_ime_overlay.py<br/>Native TSF Composer (Any Win IME · Auto-Wake)"]
+        RDR["claude_reader_win.py + reader.html<br/>Native DWM Snap + WeChat Paste + 2GB Drag-and-Drop"]
         CTL["control_center.py / quick_start.py<br/>Single-Instance Control Center & Fast Launcher"]
     end
 
     HUB -- "GET /reader/stream (SSE)" --> RDR
+    OVL -- "POST /translate (Slot 0)" --> HUB
     RDR -- "POST /api/upload -> workspace/uploads" --> CLIP
 ```
 
@@ -118,10 +120,10 @@ Fill in your own network node parameters in `config/node.json` (`config/node.jso
 
 ## Automated Regression Tests
 
-Includes **22 offline contract tests** (~1 second, zero side effects) covering Electron shell filtering, async title renaming, `/new → /chat/<uuid>` transitions, virtualized list scrolling, Markdown links/strikethrough/hr/code fidelity, thinking-spinner suppression, repeated `Ctrl+C` selection translation without URL flash, multi-source exit IP parsing, conversational ZH→EN context & faithfulness guardrails, lossless CF_DIB-to-PNG conversion, English teaching quote preservation, filename sanitization, and workspace output detection:
+Includes **23 offline contract tests** (~1 second, zero side effects) covering Electron shell filtering, async title renaming, `/new → /chat/<uuid>` transitions, virtualized list scrolling, Markdown links/strikethrough/hr/code fidelity, thinking-spinner suppression, repeated `Ctrl+C` selection translation without URL flash, multi-source exit IP parsing, conversational ZH→EN context & faithfulness guardrails, lossless CF_DIB-to-PNG conversion, English teaching quote preservation, Windows-native composer live tracking & zero-drop first-key auto-wake boundaries, filename sanitization, and workspace output detection:
 
 ```powershell
-# Run all 22 offline unit & contract tests
+# Run all 23 offline unit & contract tests
 python tests/test_all.py
 
 # Run live end-to-end verification against an active cage

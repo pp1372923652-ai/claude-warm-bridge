@@ -810,6 +810,8 @@ class ReaderHub:
         self._theme = self._read_initial_theme()
         self._last_user_ts = 0.0
         self._collector_ping = 0.0
+        self._input_box: dict | None = None
+        self._input_box_ts = 0.0
 
         # 按 msg_key 精确跟踪已受理的序号与实时卡片状态（杜绝重复翻译与并发互杀）
         self._accepted_seqs: dict[str, set[int]] = {}
@@ -972,6 +974,17 @@ class ReaderHub:
 
     def mark_collector_ping(self) -> None:
         self._collector_ping = time.monotonic()
+
+    def set_input_box(self, box: dict) -> None:
+        with self._lock:
+            self._input_box = dict(box)
+            self._input_box_ts = time.monotonic()
+
+    def get_input_box(self, max_age: float = 8.0) -> dict | None:
+        with self._lock:
+            if not self._input_box or (time.monotonic() - self._input_box_ts) > max_age:
+                return None
+            return dict(self._input_box)
 
     def notify_claude_alive(self, alive: bool) -> None:
         self._broadcast("state", {"claude_alive": alive})
@@ -1214,12 +1227,15 @@ class TranslatorHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data: dict, status: int = 200) -> None:
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     def _read_json(self) -> dict:
         n = int(self.headers.get("Content-Length", "0"))
@@ -1241,6 +1257,9 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "prefs": load_prefs()})
         if path == "/reader/state":
             return self._send_json(HUB.snapshot(MANAGER.claude_alive))
+        if path == "/reader/input-box":
+            box = HUB.get_input_box()
+            return self._send_json({"ok": bool(box), "box": box})
         if path == "/reader/stream":
             return self._serve_sse()
         if path == "/history":
@@ -1300,6 +1319,24 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         if path == "/reader/ping":
             HUB.mark_collector_ping()
             return self._send_json({"ok": True, "claude_alive": MANAGER.claude_alive})
+        if path == "/reader/input-box":
+            try:
+                b = self._read_json()
+                if isinstance(b, dict) and int(b.get("w", 0)) >= 100 and int(b.get("win_w", 0)) >= 200:
+                    HUB.set_input_box({
+                        "x": int(b.get("x", 0)),
+                        "y": int(b.get("y", 0)),
+                        "w": int(b.get("w", 0)),
+                        "h": int(b.get("h", 0)),
+                        "rel_x": int(b.get("rel_x", 0)),
+                        "rel_y": int(b.get("rel_y", 0)),
+                        "win_w": int(b.get("win_w", 0)),
+                        "win_h": int(b.get("win_h", 0)),
+                        "focused": bool(b.get("focused", False)),
+                    })
+                return self._send_json({"ok": True})
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 400)
         if path == "/reader/pause":
             try:
                 b = self._read_json()
@@ -1347,6 +1384,56 @@ class TranslatorHandler(BaseHTTPRequestHandler):
                     start_new_session=True,
                 )
                 return self._send_json({"ok": True, "mode": eff_mode, "count": len(linux_paths), "linux_paths": linux_paths})
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 500)
+        if path == "/clipboard/stage-text":
+            try:
+                b = self._read_json()
+                text = str(b.get("text", ""))
+                if not text:
+                    return self._send_json({"ok": False, "error": "空文本"}, 400)
+                env = {
+                    **os.environ,
+                    "DISPLAY": os.environ.get("DISPLAY") or ":0",
+                    "LANG": "en_US.UTF-8",
+                    "LC_ALL": "en_US.UTF-8",
+                }
+                # 停止旧的文件暂存进程，避免争抢 X11 CLIPBOARD 所有权
+                subprocess.run(["pkill", "-f", "cage-clipboard-stage"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # 纯 C xclip 写入 UTF8_STRING（~5ms），注意重定向 stdout/stderr 防 pipe 阻塞
+                p = subprocess.Popen(
+                    ["/usr/bin/xclip", "-selection", "clipboard", "-i"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    start_new_session=True,
+                )
+                assert p.stdin is not None
+                p.stdin.write(text.encode("utf-8"))
+                p.stdin.close()
+                p.wait(timeout=2.0)
+                return self._send_json({"ok": p.returncode == 0, "bytes": len(text.encode("utf-8"))})
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, 500)
+        if path == "/ime/deactivate":
+            try:
+                uid = os.getuid()
+                env = {
+                    **os.environ,
+                    "DISPLAY": os.environ.get("DISPLAY") or ":0",
+                    "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}",
+                    "DBUS_SESSION_BUS_ADDRESS": os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path=/run/user/{uid}/bus",
+                }
+                p = subprocess.run(
+                    ["/usr/bin/fcitx5-remote", "-c"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                    check=False,
+                )
+                return self._send_json({"ok": p.returncode == 0})
             except Exception as e:
                 return self._send_json({"ok": False, "error": str(e)}, 500)
         if path == "/reader/theme":

@@ -14,7 +14,7 @@
 </div>
 
 在 Windows 上通过 WSL 2 独立沙盒安全运行官方原版 Linux **Claude Desktop（Chat + Claude Code）**，在不修改客户端任何一行代码、不花一分钱翻译 API 费用的前提下，实现：
-- **打中文攒句 → 回车 0.1 秒变地道美式英语直接上屏**（原生 C++ 输入法插件 + 零残影暖风候选窗）
+- **原地无感 Windows 原生中文直发（全输入法支持 + 中文连聊首键瞬唤）**：在 Claude 窗口直接敲拼音即可原地弹出无边框暖风输入条，0 吞字直进**豆包/微软拼音/微信/搜狗/`Win+H` 语音**，回车 0.1 秒译成地道美式英语直接发送，发完隐身不挡字、下一句直接敲字续聊（另有笼内原生 C++ `fcitx5` 方案兜底）
 - **右侧原生贴边实时中文同声伴读**（自动跟随 Claude 深浅色、支持链接/代码渲染、4 档字号调节与单段划译）
 - **沙盒全盘隔离 + 最大 2 GB 跨系统安全拖放**（C/D/E 盘不可见，拖文件松手回 Claude 按 `Ctrl+V` 直接发附件或路径）
 
@@ -30,9 +30,11 @@
 
 ## 核心特性
 
-1. **「打中文攒句 → 回车出地道美式英语」原生输入法**
-   - 自研 `fcitx5` C++ 原生插件（`libcageencommit.so`）+ 零残影 GTK3/Cairo 暖风候选窗（绕开 WSLg 残影问题）。
-   - 候选框仍保持熟悉的中文选词，支持光标自由移动、数字/大写英文起手、**反引号 `` `代码词` `` 直输与 `v` 快速英文入草稿**；按 `Enter` 约 **60~150 ms** 离线翻成地道美式英语原生上屏（**按 `Tab` 可先原地预览美式译文再决定发送**，冷启动等待期继续敲字自动缓冲回放零吞字，纯数字/纯英文 0 延迟直出，`Shift+Enter` 原样发中文）。
+1. **原地无感 Windows 原生暖风输入条（全 TSF 输入法 + 中文连聊首键 0 吞字瞬唤）**
+   - 彻底突破 WSLg 无法调用 Windows 商用神经网络输入法的局限：采用 `OleInitialize` + `RICHEDIT50W` `SES_USECTF` + 隐藏 Owner 窗，满血支持**豆包输入法 / 微软拼音 / 微信 / 搜狗 / `Win+H` 语音**等任意 Windows 输入法，自动将笼内旧版 `fcitx5` 锁回英文态零打架。
+   - **像素级动态跟随 + 中文连聊无缝续打**：按无障碍树实时回报的 Claude 真实输入框坐标精准贴合（新对话页居中、聊天页贴底，支持拖动记位与双击顶部复位）；默认开启 **「中文连聊态」**，发完一句输入条隐身后，下一轮直接敲小写拼音 `a-z` 通过零阻塞 `WH_KEYBOARD_LL` 守门员原地秒弹并 0 吞字保序重放进输入法，无需反复按 `Ctrl+Space`；随时按 `Ctrl+Space` 切回纯英文直输态，对其他所有 Windows 软件 0 干扰。
+   - **一步直发与实用操控**：右上角内置可记忆的 **`回车直发` / `回车填入`** 胶囊（默认回车约 **60~150 ms** 译成美式英语并直接发送给 Claude，任意模式下 `Ctrl+Enter` 强制直发、`Shift+Enter` 发中文、按 `Tab` 主动原地预览译文、`Esc` 收起、空框 `↑` 召回、框内 `Ctrl+V` 自动中转微信截图）；同时保留笼内自研 `fcitx5` C++ 原生插件（`libcageencommit.so`）+ 零残影 GTK3/Cairo 暖风候选窗作为 Linux 原生兜底方案。
+   - **WSLg 稳定性加固**：纯文本交付严格单源写入 Windows 剪贴板交由 WSLg 原生同步，并禁用笼内 `fcitx5` 无用 `clipboard` 插件（`--disable=wayland,waylandim,clipboard`），彻底规避上游 WSLg `weston` 剪贴板竞态 `SIGABRT` 闪退。
 2. **100% 纯离线本地双向翻译引擎（`Hy-MT3-1.8B-Q8_0` 五重精调 + GPU/CPU 双模式）**
    - 基于 `llama.cpp` + 近无损 8-bit 专业端侧翻译模型 **`Hy-MT3-1.8B-Q8_0`**（自动兼容 `Q4_K_M` 与无损 `f16` KV 缓存），**双槽位独立 KV 缓存**（Slot 0 中译英 / Slot 1 英译中互不干扰）+ Keep-Alive 长连接 + 闲置 5 分钟及关 Claude 自动卸载显存。
    - 严格对齐官方 `ZH ⇄ XX` 原厂中文指令分布，内置 **五重精调管线**：近 1~2 轮活跃对话上下文消歧、语境敏感美式地道术语干预（支持热更新个人词表 `config/glossary.json`）、口语无标点自动分句、0ms 物理守恒硬门控（防丢数字/代码/专有名词与否定极性反转）+ 异常回译自检纠偏、以及孤立短应答护栏（如「对→Yeah.」「错→Nope, not quite.」）。
@@ -65,11 +67,13 @@ flowchart LR
     end
 
     subgraph WIN["Windows 11 宿主机 (零常驻)"]
-        RDR["claude_reader_win.py + reader.html<br/>原生 DWM 磁吸 + 2GB 拖放中转 + 产出物监听"]
+        OVL["claude_host_ime_overlay.py<br/>原生 TSF 暖风输入条 (豆包/微软/语音 · 连聊瞬唤)"]
+        RDR["claude_reader_win.py + reader.html<br/>原生 DWM 磁吸 + 微信截图直粘 + 2GB 拖放中转"]
         CTL["control_center.py / quick_start.py<br/>控制中心 & 零黑框直启"]
     end
 
     HUB -- "GET /reader/stream (SSE)" --> RDR
+    OVL -- "POST /translate (Slot 0)" --> HUB
     RDR -- "POST /api/upload -> workspace/uploads" --> CLIP
 ```
 
@@ -108,7 +112,7 @@ Copy-Item config/glossary.example.json config/glossary.json
 
 ## 自动化回归测试
 
-项目内置 22 项纯离线契约回归测试（覆盖异步改标题、`/new` 跳转、第 50+ 条虚拟滚动、Markdown 内联与超链接/分割线还原、思考动画防吞段、极短回复 `No.`、并发不互杀、重复划译防闪卡、多源出口 IP 解析、中译英上下文消歧与五重物理守恒门控、CF_DIB 无损转 PNG 与伴读窗保留英文示范句、文件名防穿越）：
+项目内置 23 项纯离线契约回归测试（覆盖异步改标题、`/new` 跳转、第 50+ 条虚拟滚动、Markdown 内联与超链接/分割线还原、思考动画防吞段、极短回复 `No.`、并发不互杀、重复划译防闪卡、多源出口 IP 解析、中译英上下文消歧与五重物理守恒门控、CF_DIB 无损转 PNG 与伴读窗保留英文示范句、Windows 原生暖风输入条实时坐标跟随与中文连聊首键 0 吞字瞬唤安全边界、文件名防穿越）：
 
 ```powershell
 # 运行全部纯离线单元测试（~1 秒，零副作用）

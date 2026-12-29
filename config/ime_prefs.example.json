@@ -2,6 +2,7 @@
   "theme": "auto",
   "font_size": "10.5",
   "hotkey": "Control+space",
+  "overlay_auto_submit": true,
   "v2_font": true,
   "translate": {
     "en_commit_enabled": true,
